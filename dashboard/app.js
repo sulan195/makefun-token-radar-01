@@ -59,6 +59,12 @@
   // ---- the fitted value model, recomputed in the page from the fit in data.js ----
   var TERM_LABEL = { growth: 'Seven-day growth', age: 'Age with no token', chains: 'Chain breadth' };
   function keptTerms() { return DATA.fit.terms.filter(function (t) { return t.kept; }); }
+  function growthNote() {
+    var g = DATA.fit.terms.filter(function (t) { return t.term === 'growth'; })[0];
+    if (!g || !g.kept) return ' The growth term did not beat the term-less model on both tests, so it is not in the price.';
+    if (g.coefficient < 0) return ' The fitted growth coefficient is negative: in the peers\u2019 record, a hot week goes with a lower value on the same TVL, and both tests kept the term anyway. It enters as ln(1 + the week\u2019s change), so one week can tilt a value but never multiply it by an extreme factor.';
+    return ' The fitted growth coefficient is positive: in the peers\u2019 record, a strong week goes with a higher value on the same TVL. It enters as ln(1 + the week\u2019s change), so one week can tilt a value but never multiply it by an extreme factor.';
+  }
   function termScaleOf(term) {
     var s = state.termScale[term];
     return s === undefined ? 1 : s;
@@ -68,7 +74,7 @@
     return keptTerms().some(function (t) { return termScaleOf(t.term) !== 1; });
   }
   function termFeature(term, row) {
-    if (term === 'growth') return Math.min(150, Math.max(-50, row.change_7d === null || row.change_7d === undefined ? 0 : row.change_7d)) / 100;
+    if (term === 'growth') return Math.log(1 + Math.min(150, Math.max(-50, row.change_7d === null || row.change_7d === undefined ? 0 : row.change_7d)) / 100);
     if (term === 'age') {
       var age = row.age_days === null || row.age_days === undefined ? DATA.fit.median_age_days : row.age_days;
       return Math.log(1 + age / 365.25);
@@ -77,7 +83,7 @@
   }
   function impliedOf(row) {
     var fit = DATA.fit;
-    var log = fit.intercept + fit.tvl_slope * Math.log(Math.max(1, row.tvl_usd)) + state.offScale * row.category_offset;
+    var log = fit.intercept + fit.tvl_slope * Math.log(Math.max(1, row.tvl_usd)) + state.offScale * row.category_offset + (fit.terms_intercept || 0);
     keptTerms().forEach(function (t) { log += t.coefficient * termScaleOf(t.term) * termFeature(t.term, row); });
     return Math.min(1e14, Math.max(1, Math.round(Math.exp(log))));
   }
@@ -265,12 +271,12 @@
     return el('section', { class: 'lede' },
       el('div', null,
         el('h1', null, 'Every pre-token protocol, ranked by ', el('em', { text: 'implied value' }), '.'),
-        el('p', { text: 'The watchlist is the floor: every protocol with at least $' + Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record. The early radar adds ' + DATA.early_size + ' pre-token protocols below that floor. The value model is fitted on the ' + fit.peers + ' protocols in this snapshot whose token already trades, and every term it uses survived two held-out tests. Implied value is a model, not a promise \u2014 and never a prediction that a token will be issued.' })
+        el('p', { text: 'The watchlist is the floor: every protocol with at least $' + Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record. The early radar adds ' + DATA.early_size + ' pre-token protocols below that floor. The value model is fitted on the ' + fit.peers + ' protocols in this snapshot whose token already trades, and every candidate term was challenged on two held-out tests before it could enter the price. Implied value is a model, not a promise \u2014 and never a prediction that a token will be issued.' })
       ),
       el('div', { class: 'facts' },
         el('div', { class: 'fact' }, el('span', { text: 'Watchlist covered' }), el('b', { text: DATA.watchlist_size + ' / ' + DATA.watchlist_size }), el('small', { text: 'every slug on the list is ranked' })),
         el('div', { class: 'fact' }, el('span', { text: 'Whole field accounted' }), el('b', { text: String(acc.total) }), el('small', { text: acc.ranked + ' ranked \u00b7 ' + acc.live + ' already trade \u00b7 ' + acc.set_aside + ' set aside' })),
-        el('div', { class: 'fact' }, el('span', { text: 'Held-out accuracy' }), el('b', { text: '\u00d7' + fmt2(fit.range_factor) }), el('small', { text: 'median error on peers the fit never saw (walk-forward \u00d7' + fmt2(fit.walk_forward_factor) + ', five-fold \u00d7' + fmt2(fit.five_fold_factor) + ')' })),
+        el('div', { class: 'fact' }, el('span', { text: 'Held-out accuracy' }), el('b', { text: '\u00d7' + fmt2(fit.range_factor) }), el('small', { text: 'median error on peers the fit never saw (temporal split \u00d7' + fmt2(fit.walk_forward_factor) + ', five-fold \u00d7' + fmt2(fit.five_fold_factor) + ')' })),
         el('div', { class: 'fact' }, el('span', { text: 'Total implied value' }), el('b', { text: fmtUsd(DATA.total_implied_usd) }), el('small', { text: 'sum of all ' + DATA.board_size + ' rows' }))
       ),
       el('div', { class: 'strip' },
@@ -566,14 +572,14 @@
       el('section', { class: 'panel pad' },
         el('h2', { text: 'How implied value is computed' }),
         el('p', { class: 'sub', text: 'One fitted function of the snapshot\u2019s own figures scores every row; no protocol name is special-cased. The function was fitted on the ' + fit.peers + ' protocols in this snapshot whose token already trades (' + fit.peers_dated + ' of them carry a listing date), then challenged on peers it never fitted.' }),
-        el('div', { class: 'formula' }, 'log(value) = ' + fmt2(fit.intercept) + ' + ' + fmt2(fit.tvl_slope) + ' \u00d7 log(TVL) + category offset' + keptTerms().map(function (t) { return ' + (' + fmtSigned(t.coefficient) + ') \u00d7 ' + t.term; }).join('')),
+        el('div', { class: 'formula' }, 'log(value) = ' + fmt2(fit.intercept) + ' + ' + fmt2(fit.tvl_slope) + ' \u00d7 log(TVL) + category offset' + (keptTerms().length > 0 ? ' + terms level (' + fmtSigned(fit.terms_intercept || 0) + ')' : '') + keptTerms().map(function (t) { return ' + (' + fmtSigned(t.coefficient) + ') \u00d7 ' + t.term; }).join('')),
         el('div', { class: 'table-wrap' },
           el('table', { class: 'calib' },
             el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Term' }), el('th', { scope: 'col', text: 'Coefficient' }), el('th', { scope: 'col', text: 'Fate' }))),
             el('tbody', null, termRows)
           )
         ),
-        el('p', { class: 'sub', text: 'A term was kept only when it beat the term-less model on both held-out tests: walk-forward (fit on the older half of the peers by listing date, scored on the newer half, and the other way round) at \u00d7' + fmt2(fit.walk_forward_factor) + ', and five-fold (each fifth of the peers held out once, by slug order) at \u00d7' + fmt2(fit.five_fold_factor) + '. The term-less model\u2019s worse factor is \u00d7' + fmt2(fit.base_factor) + '. Read \u00d7' + fmt2(fit.range_factor) + ' as: half of the traded peers\u2019 market values fall within that factor of this model\u2019s price when the model never saw them. The fitted growth coefficient is negative: in the peers\u2019 record, a hot week goes with a lower value on the same TVL, and both tests kept it.' }),
+        el('p', { class: 'sub', text: 'A term was kept only when it beat the term-less model on both held-out tests: a temporal split (fit on the older half of the peers by listing date, scored on the newer half, and the other way round) at \u00d7' + fmt2(fit.walk_forward_factor) + ', and five-fold (each fifth of the peers held out once, by slug order) at \u00d7' + fmt2(fit.five_fold_factor) + '. The term-less model\u2019s worse factor is \u00d7' + fmt2(fit.base_factor) + '. Read \u00d7' + fmt2(fit.range_factor) + ' as: half of the traded peers\u2019 market values fall within that factor of this model\u2019s price when the model never saw them.' + growthNote() }),
         el('h3', { text: 'Try the model yourself' }),
         el('div', { class: 'sandbox' }, sandboxFields),
         el('p', { class: 'sub', text: sandboxActive() ? 'Sandbox on: the board above is re-scored with your settings; ranges, odds and verdicts stay the fitted ones.' : 'Scale a fitted term and the whole board re-scores at once. The fitted values are 1.' })

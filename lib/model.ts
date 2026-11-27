@@ -6,16 +6,20 @@
 // if the protocol's record stayed as it is. It does not predict whether or when a
 // token is issued: the implied value is this entry's own claim, never make.fun's.
 //
-// radar-3 fits every term of the value model on the snapshot's own traded peers --
+// radar-3.1 fits every term of the value model on the snapshot's own traded peers --
 // the protocols in the snapshot whose token already trades -- and keeps a term only
-// when it earns its place twice: once on a walk-forward test (fit on the older half
+// when it earns its place twice: once on a temporal split (fit on the older half
 // of the peers by listing date, scored on the newer half, and the other way round)
 // and once on a five-fold test (fit on four fifths of the peers, scored on the held
 // fifth, by slug order). A term that does not beat the term-less model on both tests
 // is dropped, and the dashboard prints the fitted coefficients, the kept and dropped
 // terms and both held-out error factors, so a reader can check the model the way it
 // was checked here. No protocol name is ever special-cased: the same fitted function
-// scores every row.
+// scores every row. The term stage of the fit carries its own intercept, so a kept
+// term's coefficient is its partial effect and never has to absorb the level the
+// base line and the category offsets left behind; the growth term enters as
+// ln(1 + the week's change), so no single week, however hot or cold, can multiply
+// a value by an unbounded factor.
 //
 // The board also carries, for each row, the peers' own token record as odds: of the
 // protocols listed as long ago as this one, the share that carry a token today. The
@@ -60,9 +64,11 @@ export interface FitReport {
   peers: number;
   /** Peers carrying a listing date (the walk-forward test's field). */
   peers_dated: number;
-  /** log(mcap) = intercept + tvl_slope * log(tvl) + category offset + kept terms. */
+  /** log(mcap) = intercept + tvl_slope * log(tvl) + category offset + terms level + kept terms. */
   intercept: number;
   tvl_slope: number;
+  /** The term stage's own intercept: the level the kept terms are centred on. */
+  terms_intercept: number;
   terms: TermReport[];
   /** Held-out error factors: exp of the median absolute log error, per test. */
   walk_forward_factor: number;
@@ -239,7 +245,7 @@ export class SnapshotError extends Error {
 const DAY_MS = 86_400_000;
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-3';
+export const MODEL_VERSION = 'radar-3.1';
 
 /** How many live-token protocols the dashboard's Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -321,40 +327,36 @@ interface Peer {
   category: string;
   log_mcap: number;
   log_tvl: number;
-  growth: number; // clamped 7-day change, as a fraction (0.4 means +40%)
-  log_age: number; // ln(1 + age in years), age imputed to the peers' median when unlisted
+  growth: number; // ln(1 + the clamped 7-day change as a fraction)
   log_chains: number; // ln(chain count, at least 1)
   listed_at: string | null;
   age_days: number | null;
 }
 
-/** The growth feature: the 7-day change clamped to [-50%, +150%], as a fraction. */
+/**
+ * The growth feature: ln(1 + the 7-day change as a fraction), the change first
+ * clamped to [-50%, +150%]. In log form the feature is bounded both ways -- a
+ * +150% week contributes ln(2.5), a -50% week ln(0.5) -- so a fitted coefficient
+ * can tilt a value but never multiply it by an extreme factor on one week's move.
+ */
 function growthFeature(p: SnapshotProtocol): number {
-  return Math.min(150, Math.max(-50, finite(p.change_7d, 0))) / 100;
+  return Math.log(1 + Math.min(150, Math.max(-50, finite(p.change_7d, 0))) / 100);
 }
 
 /** The traded peers of a snapshot: a token with a market cap above zero on TVL above zero. */
 function tradedPeers(snapshot: Snapshot): Peer[] {
-  const dated = snapshot.protocols
-    .filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0)
-    .map((p) => ageDays(snapshot.as_of, p.listed_at));
-  const ages = dated.filter((a): a is number => a !== null).sort((a, b) => a - b);
-  const medianAge = ages.length > 0 ? median(ages) : 365;
   const peers: Peer[] = [];
   for (const p of snapshot.protocols) {
     if (p.mcap_usd === null || p.mcap_usd <= 0 || p.tvl_usd <= 0) continue;
-    const age = ageDays(snapshot.as_of, p.listed_at);
-    const ageForModel = age ?? medianAge;
     peers.push({
       slug: p.slug,
       category: p.category ?? 'Other',
       log_mcap: Math.log(p.mcap_usd),
       log_tvl: Math.log(p.tvl_usd),
       growth: growthFeature(p),
-      log_age: Math.log(1 + ageForModel / 365.25),
       log_chains: Math.log(Math.max(1, p.chains.length)),
       listed_at: p.listed_at,
-      age_days: age,
+      age_days: ageDays(snapshot.as_of, p.listed_at),
     });
   }
   return peers;
@@ -399,11 +401,17 @@ interface FittedModel {
   offsets: Map<string, number>;
   offset_comps: Map<string, number>;
   coef: Partial<Record<TermKey, number>>;
+  /** The term stage's own intercept (0 when no term is fitted). */
+  terms_intercept: number;
+  /** The training peers' median age in days: the age an unlisted record is scored at. */
+  median_age_days: number;
 }
 
 /** The feature value of one candidate term for one peer-shaped record. */
-function termValue(term: TermKey, r: { growth: number; log_age: number; log_chains: number }): number {
-  return term === 'growth' ? r.growth : term === 'age' ? r.log_age : r.log_chains;
+function termValue(term: TermKey, r: { growth: number; age_days: number | null; log_chains: number }, medianAgeDays: number): number {
+  if (term === 'growth') return r.growth;
+  if (term === 'age') return Math.log(1 + (r.age_days ?? medianAgeDays) / 365.25);
+  return r.log_chains;
 }
 
 const ALL_TERMS: TermKey[] = ['growth', 'age', 'chains'];
@@ -411,9 +419,15 @@ const ALL_TERMS: TermKey[] = ['growth', 'age', 'chains'];
 /**
  * Fit the pipeline on a training set of peers: log(mcap) on log(TVL), then a median
  * category offset per category with three or more peers, then least squares on the
- * chosen terms over what is left. Deterministic: medians and sums only.
+ * chosen terms over what is left -- with an intercept of its own, so the terms are
+ * fitted as partial effects around the level the earlier stages left, not forced
+ * through the origin. The age an unlisted peer is scored at is the TRAINING peers'
+ * median, computed here, so a held-out fold never lends its ages to the fit that
+ * scores it. Deterministic: medians and sums only.
  */
 function fitPipeline(train: Peer[], terms: TermKey[]): FittedModel {
+  const trainAges = train.map((p) => p.age_days).filter((a): a is number => a !== null).sort((a, b) => a - b);
+  const median_age_days = trainAges.length > 0 ? median(trainAges) : 365;
   const base = ols(
     train.map((p) => [1, p.log_tvl]),
     train.map((p) => p.log_mcap),
@@ -436,21 +450,25 @@ function fitPipeline(train: Peer[], terms: TermKey[]): FittedModel {
     }
   }
   const coef: Partial<Record<TermKey, number>> = {};
+  let terms_intercept = 0;
   if (terms.length > 0) {
     const rest = train.map((p, i) => residuals[i]! - (offsets.get(p.category) ?? 0));
-    const x = train.map((p) => terms.map((t) => termValue(t, p)));
+    const x = train.map((p) => [1, ...terms.map((t) => termValue(t, p, median_age_days))]);
     const beta = ols(x, rest);
-    if (beta !== null) terms.forEach((t, i) => (coef[t] = beta[i]!));
+    if (beta !== null) {
+      terms_intercept = beta[0]!;
+      terms.forEach((t, i) => (coef[t] = beta[i + 1]!));
+    }
   }
-  return { intercept, tvl_slope, offsets, offset_comps, coef };
+  return { intercept, tvl_slope, offsets, offset_comps, coef, terms_intercept, median_age_days };
 }
 
 /** Predict log(mcap) for one peer-shaped record under a fitted model. */
-function predictLog(model: FittedModel, r: { category: string; log_tvl: number; growth: number; log_age: number; log_chains: number }): number {
-  let y = model.intercept + model.tvl_slope * r.log_tvl + (model.offsets.get(r.category) ?? 0);
+function predictLog(model: FittedModel, r: { category: string; log_tvl: number; growth: number; age_days: number | null; log_chains: number }): number {
+  let y = model.intercept + model.tvl_slope * r.log_tvl + (model.offsets.get(r.category) ?? 0) + model.terms_intercept;
   for (const t of ALL_TERMS) {
     const c = model.coef[t];
-    if (c !== undefined) y += c * termValue(t, r);
+    if (c !== undefined) y += c * termValue(t, r, model.median_age_days);
   }
   return y;
 }
@@ -462,10 +480,11 @@ function heldOutError(model: FittedModel, test: Peer[]): number {
 }
 
 /**
- * Walk-forward error: fit on the older half of the dated peers, score the newer
- * half; fit on the newer half, score the older. Both directions, one median.
+ * Temporal-split error: fit on the older half of the dated peers, score the newer
+ * half; fit on the newer half, score the older. Both directions, one median -- a
+ * two-way temporal split, named as what it is.
  */
-function walkForwardError(peers: Peer[], terms: TermKey[]): number {
+function temporalSplitError(peers: Peer[], terms: TermKey[]): number {
   const dated = peers
     .filter((p) => p.listed_at !== null)
     .sort((a, b) => (a.listed_at! < b.listed_at! ? -1 : a.listed_at! > b.listed_at! ? 1 : a.slug < b.slug ? -1 : 1));
@@ -503,7 +522,7 @@ function fiveFoldError(peers: Peer[], terms: TermKey[]): number {
  */
 function chooseTerms(peers: Peer[]): { terms: TermKey[]; wf: number; cv: number; base_wf: number; base_cv: number } {
   const subsets: TermKey[][] = [[], ['growth'], ['age'], ['chains'], ['growth', 'age'], ['growth', 'chains'], ['age', 'chains'], ['growth', 'age', 'chains']];
-  const scored = subsets.map((terms) => ({ terms, wf: walkForwardError(peers, terms), cv: fiveFoldError(peers, terms) }));
+  const scored = subsets.map((terms) => ({ terms, wf: temporalSplitError(peers, terms), cv: fiveFoldError(peers, terms) }));
   const base = scored[0]!;
   let best = base;
   for (const s of scored.slice(1)) {
@@ -522,8 +541,6 @@ function chooseTerms(peers: Peer[]): { terms: TermKey[]; wf: number; cv: number;
 export function calibrate(snapshot: Snapshot): Calibration {
   const peers = tradedPeers(snapshot);
   const dated = peers.filter((p) => p.listed_at !== null).length;
-  const ages = peers.map((p) => p.age_days).filter((a): a is number => a !== null).sort((a, b) => a - b);
-  const medianAge = ages.length > 0 ? median(ages) : 365;
   const choice = chooseTerms(peers);
   const model = fitPipeline(peers, choice.terms);
   const wfFactor = Math.exp(choice.wf);
@@ -533,6 +550,7 @@ export function calibrate(snapshot: Snapshot): Calibration {
     peers_dated: dated,
     intercept: model.intercept,
     tvl_slope: model.tvl_slope,
+    terms_intercept: model.terms_intercept,
     terms: ALL_TERMS.map((t) => ({
       term: t,
       kept: model.coef[t] !== undefined,
@@ -542,7 +560,7 @@ export function calibrate(snapshot: Snapshot): Calibration {
     five_fold_factor: cvFactor,
     range_factor: Math.max(wfFactor, cvFactor),
     base_factor: Math.max(Math.exp(choice.base_wf), Math.exp(choice.base_cv)),
-    median_age_days: medianAge,
+    median_age_days: model.median_age_days,
   };
   const by_category: CategoryOffset[] = [...model.offsets.entries()]
     .map(([category, offset]) => ({ category, offset, comps: model.offset_comps.get(category) ?? 0 }))
@@ -637,12 +655,11 @@ export function impliedValue(
   const peers = tradedPeers(snapshot);
   const model = fitPipeline(peers, calibration.fit.terms.filter((t) => t.kept).map((t) => t.term));
   const age = ageDays(snapshot.as_of, protocol.listed_at);
-  const ageForModel = age ?? calibration.fit.median_age_days;
   const record = {
     category: protocol.category ?? 'Other',
     log_tvl: Math.log(Math.max(1, protocol.tvl_usd)),
     growth: growthFeature(protocol),
-    log_age: Math.log(1 + ageForModel / 365.25),
+    age_days: age,
     log_chains: Math.log(Math.max(1, protocol.chains.length)),
   };
   const fittedLog = predictLog(model, record);
@@ -1091,7 +1108,7 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
       const trimmed = s.trim();
       if (trimmed.length < 20 || trimmed.length > 600) return `${r.slug} has a farm step of ${trimmed.length} characters`;
     }
-    if (!Number.isSafeInteger(r.implied_value_usd) || r.implied_value_usd <= 0) return `${r.slug} has implied value ${r.implied_value_usd}`;
+    if (!Number.isSafeInteger(r.implied_value_usd) || r.implied_value_usd <= 0 || r.implied_value_usd > 100_000_000_000_000) return `${r.slug} has implied value ${r.implied_value_usd}`;
     if (typeof r.name !== 'string' || r.name.length === 0) return `${r.slug} has no name`;
   }
   return null;
