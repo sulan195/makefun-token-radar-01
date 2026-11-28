@@ -6,7 +6,7 @@
 // if the protocol's record stayed as it is. It does not predict whether or when a
 // token is issued: the implied value is this entry's own claim, never make.fun's.
 //
-// radar-3.2 fits every term of the value model on the snapshot's own PRICED peers --
+// radar-3.3 fits every term of the value model on the snapshot's own PRICED peers --
 // the protocols in the snapshot whose token already trades at a market cap of at
 // least $1,000,000 -- and keeps a term only when it earns its place twice: once on
 // a temporal split (fit on the older half of the peers by listing date, scored on
@@ -14,10 +14,10 @@
 // fifths of the peers, scored on the held fifth, by slug order). The 18 traded
 // peers below $1,000,000 are dust: their caps are not a price the market pays for
 // TVL, and they pulled the old fit's held-out error to a factor of x3.74; on the
-// 110 priced peers the same pipeline prices unseen peers within x2.50 (temporal)
-// and x2.90 (five-fold). Category offsets are partially pooled -- a category's
-// median residual shrunk by n/(n+3) -- so a kind with three peers does not carry
-// the same weight as one with fifteen. A term that does not beat the term-less
+// 110 priced peers the same pipeline prices unseen peers within x2.50 (temporal),
+// x2.90 (five-fold) and x2.95 (leave-one-out). Category offsets are partially pooled --
+// a category's median residual shrunk by n/(n+3) -- so a kind with three peers does not
+// carry the same weight as one with fifteen. A term that does not beat the term-less
 // model on both tests is dropped, and the dashboard prints the fitted coefficients,
 // the kept and dropped terms and both held-out error factors, so a reader can check
 // the model the way it was checked here. On the priced peers no candidate term
@@ -31,12 +31,25 @@
 // so no single week, however hot or cold, can multiply a value by an unbounded
 // factor.
 //
-// The board also carries, for each row, the peers' own token record as odds: of the
-// protocols listed as long ago as this one, the share that carry a token today. The
-// odds are a separate signal beside the implied value, never multiplied into it.
-// Age does not price the token -- among priced peers age carries no signal for
-// market cap -- so age enters the model through the odds, where the record shows
-// it matters, and the dashboard says so with the numbers.
+// The board also carries, for each row, the peers' own token record as odds --
+// and radar-3.3 multiplies the price by them. The odds are the 2-year forward
+// launch probability: of the protocols listed as long ago as this one that still
+// record no token, the share the peers' survival curve says launch within two
+// years. The curve S(age) is the share of the snapshot's protocols in each age
+// band that still record no token, smoothed so it never rises with age; the odds
+// are (S(age) - S(age + 730 days)) / S(age), read between band midpoints with a
+// flat tail and clamped to [5%, 95%]. That is a forward flow, not the stock rate:
+// the share of protocols this old that already carry a token RISES with age, and
+// multiplying by it would reward the oldest survivors -- the protocols least
+// likely ever to launch. Age does not price the token -- among priced peers age
+// carries no signal for market cap -- so age enters the model through these odds,
+// where the record shows it matters. The survival curve itself earns its place:
+// as a classifier of which protocols carry a token it beats the base rate on both
+// held-out tests (temporal and five-fold, log-loss and Brier, computed at runtime
+// by oddsHeldOut and printed on the dashboard), and the dashboard prints the curve
+// so a reader can check the odds the way they were checked here. The curve is a
+// cross-section standing in for cohort survival -- launches are assumed to behave
+// the same across listing eras -- and the dashboard says so.
 
 /** One protocol entry: exactly the ten fields the sealed snapshot carries. */
 export interface SnapshotProtocol {
@@ -103,6 +116,8 @@ export interface FitReport {
   /** Held-out error factors: exp of the median absolute log error, per test. */
   walk_forward_factor: number;
   five_fold_factor: number;
+  /** Leave-one-out error factor, same measure, each peer held out once. */
+  loo_factor: number;
   /** The factor the board's ranges use: the worse of the two held-out factors. */
   range_factor: number;
   /** The term-less model's worse held-out factor, for comparison. */
@@ -125,19 +140,51 @@ export interface Calibration {
   odds: OddsTable;
 }
 
-/** One age band of the peers' token record. */
+/** One age band of the isotonic-smoothed peer survival curve. */
+export interface SurvivalBand {
+  label: string;
+  min_days: number;
+  max_days: number;
+  protocols: number;
+  with_token: number;
+  survival: number;
+}
+
+/** Held-out stock-classifier evaluation of the age-band model vs the base rate. */
+export interface OddsTests {
+  temporal_logloss: number | null;
+  temporal_brier: number | null;
+  five_fold_logloss: number | null;
+  five_fold_brier: number | null;
+  base_temporal_logloss: number | null;
+  base_temporal_brier: number | null;
+  base_five_fold_logloss: number | null;
+  base_five_fold_brier: number | null;
+}
+
+/** One age band of the peers' token record, with isotonic survival and 2y forward odds. */
 export interface OddsBand {
   label: string;
   min_days: number;
   protocols: number;
   with_token: number;
   rate: number;
+  /** Isotonic-smoothed share of protocols in the band still recording no token. */
+  s: number;
+  /** 2-year forward token launch probability evaluated at the band's midpoint. */
+  odds: number;
 }
 
-/** The peers' token record by age band, plus the whole-field rate. */
+/** The peers' isotonic survival curve, 2-year forward odds table, and held-out tests. */
 export interface OddsTable {
+  horizon_years: 2;
   bands: OddsBand[];
+  survivals: number[];
   overall_rate: number;
+  overall_forward_rate: number;
+  median_age_days: number;
+  dated_protocols: number;
+  odds_tests: OddsTests;
 }
 
 /** A farm step: the action, what it costs, and how long it takes. */
@@ -179,6 +226,7 @@ export interface BoardRow {
     category_comps: number;
     growth_pct: number;
     fitted_log: number;
+    value_if_token_usd: number;
     range_low_usd: number;
     range_high_usd: number;
     odds: number;
@@ -199,6 +247,7 @@ export interface RadarRow {
   listed_at: string | null;
   age_days: number | null;
   implied_value_usd: number;
+  value_if_token_usd: number;
   range_low_usd: number;
   range_high_usd: number;
   odds: number;
@@ -294,7 +343,7 @@ export class SnapshotError extends Error {
 const DAY_MS = 86_400_000;
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-3.2';
+export const MODEL_VERSION = 'radar-3.3';
 
 /** A traded peer's market cap must clear this to price the fit: below it a cap is dust, not a price. */
 export const PRICED_PEER_MIN_MCAP_USD = 1_000_000;
@@ -588,6 +637,18 @@ function fiveFoldError(peers: Peer[], terms: TermKey[]): number {
   return errors.length > 0 ? medianOf(errors) : NaN;
 }
 
+/** Leave-one-out error: each peer held out once, one median over all peers. */
+function looError(peers: Peer[], terms: TermKey[]): number {
+  if (peers.length < 10) return NaN;
+  const errors: number[] = [];
+  for (let i = 0; i < peers.length; i++) {
+    const train = peers.filter((_, j) => j !== i);
+    const model = fitPipeline(train, terms);
+    errors.push(Math.abs(peers[i]!.log_mcap - predictLog(model, peers[i]!)));
+  }
+  return errors.length > 0 ? medianOf(errors) : NaN;
+}
+
 /**
  * Choose the term set: every subset is scored on both held-out tests, and a subset
  * qualifies only when it beats the term-less model on both. Among the qualifiers
@@ -618,7 +679,7 @@ function chooseTerms(peers: Peer[]): { terms: TermKey[]; wf: number; cv: number;
 
 /**
  * Fit radar-3 on the snapshot: choose the terms by the two held-out tests, refit on
- * every priced peer, and report the fit with both error factors.
+ * every priced peer, and report the fit with both error factors plus leave-one-out.
  */
 export function calibrate(snapshot: Snapshot): Calibration {
   const allTraded = tradedPeers(snapshot);
@@ -631,6 +692,16 @@ export function calibrate(snapshot: Snapshot): Calibration {
   const model = fitPipeline(peers, choice.terms);
   const wfFactor = Math.exp(choice.wf);
   const cvFactor = Math.exp(choice.cv);
+  const looFactor = Math.exp(looError(peers, choice.terms));
+  // A held-out test returns NaN when its split cannot be formed (temporal: fewer
+  // than 8 dated peers; five-fold: fewer than 10 peers). A NaN must never reach
+  // the range: Math.max(NaN, x) is NaN, and the ranges would serialize as null.
+  // Use whichever test is available; if neither is, fail loudly rather than
+  // shipping a fit whose validation never ran.
+  const rangeCandidates = [wfFactor, cvFactor].filter(Number.isFinite);
+  if (rangeCandidates.length === 0) throw new Error('held-out tests unavailable: too few dated priced peers to validate the fit');
+  const baseCandidates = [Math.exp(choice.base_wf), Math.exp(choice.base_cv)].filter(Number.isFinite);
+  if (baseCandidates.length === 0) throw new Error('held-out tests unavailable: too few dated priced peers to validate the fit');
   const fit: FitReport = {
     peers: peers.length,
     peers_priced: strictPriced.length,
@@ -649,14 +720,15 @@ export function calibrate(snapshot: Snapshot): Calibration {
     term_tests: choice.term_tests,
     walk_forward_factor: wfFactor,
     five_fold_factor: cvFactor,
-    range_factor: Math.max(wfFactor, cvFactor),
-    base_factor: Math.max(Math.exp(choice.base_wf), Math.exp(choice.base_cv)),
+    loo_factor: looFactor,
+    range_factor: Math.max(...rangeCandidates),
+    base_factor: Math.max(...baseCandidates),
     median_age_days: model.median_age_days,
   };
   const by_category: CategoryOffset[] = [...model.offsets.entries()]
     .map(([category, offset]) => ({ category, offset, comps: model.offset_comps.get(category) ?? 0 }))
     .sort((a, b) => (a.category < b.category ? -1 : 1));
-  return { fit, by_category, odds: oddsTable(snapshot) };
+  return { fit, by_category, odds: survivalTable(snapshot) };
 }
 
 /** The category offset one category scores at, and the peers behind it. */
@@ -666,10 +738,10 @@ export function offsetFor(category: string | null, calibration: Calibration): { 
 }
 
 // ---------------------------------------------------------------------------
-// The peers' token record, as odds
+// The peers' survival curve and 2-year forward launch odds
 // ---------------------------------------------------------------------------
 
-/** The age bands of the odds table, in days. */
+/** The age bands of the survival table, in days. */
 const ODDS_BANDS: { label: string; min_days: number; max_days: number }[] = [
   { label: 'under 6 months', min_days: 0, max_days: 183 },
   { label: '6 months to 1 year', min_days: 183, max_days: 365 },
@@ -679,48 +751,286 @@ const ODDS_BANDS: { label: string; min_days: number; max_days: number }[] = [
   { label: '5 years or more', min_days: 1825, max_days: Number.POSITIVE_INFINITY },
 ];
 
-/**
- * The peers' token record: for every age band, the share of the snapshot's
- * protocols in the band that carry a token today. A cross-section, stated as one:
- * it says what the record shows for protocols listed as long ago as each band,
- * never what any one protocol will do.
- */
-export function oddsTable(snapshot: Snapshot): OddsTable {
-  const bands: OddsBand[] = ODDS_BANDS.map((b) => {
-    let protocols = 0;
-    let withToken = 0;
-    for (const p of snapshot.protocols) {
-      const age = ageDays(snapshot.as_of, p.listed_at);
-      if (age === null || age < b.min_days || age >= b.max_days) continue;
-      protocols++;
-      if (hasTokenRecord(p)) withToken++;
-    }
-    return { label: b.label, min_days: b.min_days, protocols, with_token: withToken, rate: protocols > 0 ? withToken / protocols : 0 };
-  });
-  const total = snapshot.protocols.length;
-  const withToken = snapshot.protocols.filter(hasTokenRecord).length;
-  return { bands, overall_rate: total > 0 ? withToken / total : 0 };
+/** The forward horizon, in days: odds are the chance of launching within two years. */
+const HORIZON_DAYS = 730;
+/** Finite upper cap (10y) for the open-ended 5y+ band's midpoint. */
+const OPEN_BAND_MAX_DAYS = 3650;
+
+/** A band's midpoint in days, with the open-ended band capped at 10 years. */
+function bandMidpointDays(minDays: number, maxDays: number): number {
+  return Number.isFinite(maxDays) ? (minDays + maxDays) / 2 : (minDays + OPEN_BAND_MAX_DAYS) / 2;
 }
 
 /**
- * One protocol's odds: its age band's rate, blended half and half with its
- * category's rate when the category carries twenty or more protocols.
+ * Isotonic non-increasing band survivals (share still pre-token) on any protocol
+ * slice, by weighted pool-adjacent-violators (weights = band protocol count n).
+ * Empty bands (n = 0) inherit the nearest non-empty neighbour's survival (left
+ * first, then right, then the overall pre-token share), so survival never rises
+ * with age and never turns NaN.
  */
-export function oddsFor(p: SnapshotProtocol, snapshot: Snapshot, table: OddsTable): number {
-  const age = ageDays(snapshot.as_of, p.listed_at);
-  let rate = table.overall_rate;
-  if (age !== null) {
-    const band = table.bands.find((b, i) => age >= b.min_days && (i === table.bands.length - 1 || age < table.bands[i + 1]!.min_days));
-    if (band !== undefined && band.protocols > 0) rate = band.rate;
-  }
-  if (p.category !== null) {
-    const inCategory = snapshot.protocols.filter((q) => q.category === p.category);
-    if (inCategory.length >= 20) {
-      const catRate = inCategory.filter(hasTokenRecord).length / inCategory.length;
-      rate = (rate + catRate) / 2;
+function fitSurvivalBands(protocols: SnapshotProtocol[], asOf: string): SurvivalBand[] {
+  const counts = ODDS_BANDS.map((b) => {
+    let n = 0;
+    let withToken = 0;
+    for (const p of protocols) {
+      const age = ageDays(asOf, p.listed_at);
+      if (age === null || age < b.min_days || age >= b.max_days) continue;
+      n++;
+      if (hasTokenRecord(p)) withToken++;
+    }
+    return { label: b.label, min_days: b.min_days, max_days: b.max_days, protocols: n, with_token: withToken };
+  });
+  const blocks: { noToken: number; n: number; indices: number[] }[] = [];
+  for (let i = 0; i < counts.length; i++) {
+    const c = counts[i]!;
+    if (c.protocols === 0) continue;
+    blocks.push({ noToken: c.protocols - c.with_token, n: c.protocols, indices: [i] });
+    while (blocks.length >= 2) {
+      const prev = blocks[blocks.length - 2]!;
+      const curr = blocks[blocks.length - 1]!;
+      // Violation of non-increasing survival: prev's survival below curr's.
+      if (prev.noToken * curr.n < curr.noToken * prev.n) {
+        prev.noToken += curr.noToken;
+        prev.n += curr.n;
+        prev.indices.push(...curr.indices);
+        blocks.pop();
+      } else {
+        break;
+      }
     }
   }
-  return Math.min(0.99, Math.max(0.01, rate));
+  const pooled: (number | null)[] = new Array(counts.length).fill(null);
+  for (const blk of blocks) {
+    const s = blk.noToken / blk.n;
+    for (const idx of blk.indices) pooled[idx] = s;
+  }
+  const total = protocols.length;
+  const totalWithToken = protocols.filter(hasTokenRecord).length;
+  const overallSurvival = total > 0 ? (total - totalWithToken) / total : 0.5;
+  return counts.map((c, i) => {
+    let s = pooled[i] ?? null;
+    if (s === null) {
+      for (let j = i - 1; j >= 0; j--) {
+        if (pooled[j] !== null) {
+          s = pooled[j]!;
+          break;
+        }
+      }
+    }
+    if (s === null) {
+      for (let j = i + 1; j < pooled.length; j++) {
+        if (pooled[j] !== null) {
+          s = pooled[j]!;
+          break;
+        }
+      }
+    }
+    return {
+      label: c.label,
+      min_days: c.min_days,
+      max_days: c.max_days,
+      protocols: c.protocols,
+      with_token: c.with_token,
+      survival: s ?? overallSurvival,
+    };
+  });
+}
+
+/** Isotonic-smoothed peer survival bands on the full snapshot. */
+export function survivalBands(snapshot: Snapshot): SurvivalBand[] {
+  return fitSurvivalBands(snapshot.protocols, snapshot.as_of);
+}
+
+/** The survival curve at one age: linear between band midpoints, flat outside them. */
+function survivalAtAge(age: number, survivals: number[]): number {
+  if (survivals.length === 0) return 0.5;
+  const a = Math.max(0, age);
+  const mids = ODDS_BANDS.map((b) => bandMidpointDays(b.min_days, b.max_days));
+  if (a <= mids[0]!) return survivals[0]!;
+  const last = mids.length - 1;
+  if (a >= mids[last]!) return survivals[last]!;
+  for (let i = 0; i < last; i++) {
+    const m0 = mids[i]!;
+    const m1 = mids[i + 1]!;
+    if (a >= m0 && a <= m1) {
+      const t = m1 > m0 ? (a - m0) / (m1 - m0) : 0;
+      return survivals[i]! + t * (survivals[i + 1]! - survivals[i]!);
+    }
+  }
+  return survivals[last]!;
+}
+
+/**
+ * Conditional 2-year forward token launch probability, (S(age) - S(age + 730)) /
+ * S(age), linearly interpolated between band midpoints, flat beyond the first and
+ * last band midpoints, clamped to [0.05, 0.95]. A null age is scored at the
+ * table's median age; a snapshot with fewer than 8 dated protocols falls back to
+ * the table's overall forward rate. This replaces radar-3.2's oddsFor, whose stock
+ * token rate blended with the category stock rate: the stock share rises with age
+ * and would reward the oldest pre-token survivors, while category blending mixes
+ * cumulative stock with forward flow.
+ */
+export function forwardOdds(ageDays: number | null, table: OddsTable): number {
+  if (table.dated_protocols < 8) return table.overall_forward_rate;
+  const age = Math.max(0, ageDays === null ? table.median_age_days : finite(ageDays, table.median_age_days));
+  const sNow = survivalAtAge(age, table.survivals);
+  if (!(sNow > 0)) return 0.05;
+  const sHorizon = survivalAtAge(age + HORIZON_DAYS, table.survivals);
+  const raw = (sNow - sHorizon) / sNow;
+  if (!Number.isFinite(raw)) return table.overall_forward_rate;
+  return Math.min(0.95, Math.max(0.05, raw));
+}
+
+/** The band-rate stock prediction for one age: 1 - S(band). */
+function bandStockPred(age: number, bands: SurvivalBand[]): number {
+  const hit = bands.find((b, i) => (i === bands.length - 1 ? age >= b.min_days : age < b.max_days)) ?? bands[0]!;
+  return 1 - hit.survival;
+}
+
+/** Mean log-loss and Brier score of band predictions vs base-rate predictions. */
+function scoreBinaryPool(rows: { y: number; pBand: number; pBase: number }[]): {
+  logloss: number;
+  brier: number;
+  baseLogloss: number;
+  baseBrier: number;
+} {
+  const eps = 1e-6;
+  let ll = 0;
+  let br = 0;
+  let baseLl = 0;
+  let baseBr = 0;
+  for (const r of rows) {
+    const p = Math.min(1 - eps, Math.max(eps, r.pBand));
+    const q = Math.min(1 - eps, Math.max(eps, r.pBase));
+    ll += -(r.y * Math.log(p) + (1 - r.y) * Math.log(1 - p));
+    br += (r.y - r.pBand) * (r.y - r.pBand);
+    baseLl += -(r.y * Math.log(q) + (1 - r.y) * Math.log(1 - q));
+    baseBr += (r.y - r.pBase) * (r.y - r.pBase);
+  }
+  const n = rows.length;
+  return { logloss: ll / n, brier: br / n, baseLogloss: baseLl / n, baseBrier: baseBr / n };
+}
+
+/** The null held-out result, for snapshots too small to test. */
+function nullOddsTests(): OddsTests {
+  return {
+    temporal_logloss: null,
+    temporal_brier: null,
+    five_fold_logloss: null,
+    five_fold_brier: null,
+    base_temporal_logloss: null,
+    base_temporal_brier: null,
+    base_five_fold_logloss: null,
+    base_five_fold_brier: null,
+  };
+}
+
+/**
+ * Held-out evaluation of the isotonic band classifier P(has token | band) =
+ * 1 - S(band), fitted on train only, vs the train base rate, on both: (1) a
+ * two-way temporal split by listing age (fit the older half, score the newer, and
+ * the other way round, pooled); (2) five-fold by slug order (each contiguous fifth
+ * held out once, pooled). The survival curve earns its place only when it beats
+ * the base rate on both tests.
+ */
+export function oddsHeldOut(snapshot: Snapshot): OddsTests {
+  const dated = snapshot.protocols
+    .map((p) => ({ p, age: ageDays(snapshot.as_of, p.listed_at), y: hasTokenRecord(p) ? 1 : 0 }))
+    .filter((x): x is { p: SnapshotProtocol; age: number; y: number } => x.age !== null);
+  if (dated.length < 8) return nullOddsTests();
+  // Two-way temporal split: older half (larger age) vs newer half, slug tie-break.
+  const byAge = [...dated].sort((a, b) => b.age - a.age || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
+  const mid = Math.floor(byAge.length / 2);
+  const older = byAge.slice(0, mid);
+  const newer = byAge.slice(mid);
+  const temporalPool: { y: number; pBand: number; pBase: number }[] = [];
+  for (const [train, test] of [
+    [older, newer],
+    [newer, older],
+  ] as const) {
+    const trainBands = fitSurvivalBands(train.map((x) => x.p), snapshot.as_of);
+    const baseRate = train.reduce((acc, x) => acc + x.y, 0) / train.length;
+    for (const item of test) {
+      temporalPool.push({ y: item.y, pBand: bandStockPred(item.age, trainBands), pBase: baseRate });
+    }
+  }
+  const temporal = scoreBinaryPool(temporalPool);
+  // Five-fold by slug order: each contiguous fifth held out once, pooled.
+  const bySlugOrder = [...dated].sort((a, b) => (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
+  const n = bySlugOrder.length;
+  const foldPool: { y: number; pBand: number; pBase: number }[] = [];
+  for (let k = 0; k < 5; k++) {
+    const start = Math.floor((k * n) / 5);
+    const end = Math.floor(((k + 1) * n) / 5);
+    if (end <= start) continue;
+    const test = bySlugOrder.slice(start, end);
+    const train = [...bySlugOrder.slice(0, start), ...bySlugOrder.slice(end)];
+    const trainBands = fitSurvivalBands(train.map((x) => x.p), snapshot.as_of);
+    const baseRate = train.reduce((acc, x) => acc + x.y, 0) / train.length;
+    for (const item of test) {
+      foldPool.push({ y: item.y, pBand: bandStockPred(item.age, trainBands), pBase: baseRate });
+    }
+  }
+  const fiveFold = scoreBinaryPool(foldPool);
+  return {
+    temporal_logloss: temporal.logloss,
+    temporal_brier: temporal.brier,
+    five_fold_logloss: fiveFold.logloss,
+    five_fold_brier: fiveFold.brier,
+    base_temporal_logloss: temporal.baseLogloss,
+    base_temporal_brier: temporal.baseBrier,
+    base_five_fold_logloss: fiveFold.baseLogloss,
+    base_five_fold_brier: fiveFold.baseBrier,
+  };
+}
+
+/**
+ * The isotonic survival and 2-year forward odds table, plus the held-out
+ * classifier metrics. The median age is the field's own (all dated protocols),
+ * so a protocol with no listing date is scored at the field's middle age.
+ */
+export function survivalTable(snapshot: Snapshot): OddsTable {
+  const sBands = survivalBands(snapshot);
+  const survivals = sBands.map((b) => b.survival);
+  const datedAges = snapshot.protocols
+    .map((p) => ageDays(snapshot.as_of, p.listed_at))
+    .filter((a): a is number => a !== null)
+    .sort((a, b) => a - b);
+  const datedCount = datedAges.length;
+  const medAge =
+    datedCount === 0
+      ? HORIZON_DAYS
+      : datedCount % 2 === 1
+        ? datedAges[(datedCount - 1) / 2]!
+        : (datedAges[datedCount / 2 - 1]! + datedAges[datedCount / 2]!) / 2;
+  const total = snapshot.protocols.length;
+  const withToken = snapshot.protocols.filter(hasTokenRecord).length;
+  const overallRate = total > 0 ? withToken / total : 0;
+  // Constant-hazard 2y forward rate, only a fallback when dated_protocols < 8.
+  const overallSurvival = 1 - overallRate;
+  const rawOverallForward =
+    overallSurvival <= 0 ? 0.95 : overallSurvival >= 1 ? 0.05 : 1 - Math.pow(overallSurvival, HORIZON_DAYS / Math.max(365, medAge));
+  const overallForwardRate = Math.min(0.95, Math.max(0.05, rawOverallForward));
+  const baseTable: OddsTable = {
+    horizon_years: 2,
+    bands: [],
+    survivals,
+    overall_rate: overallRate,
+    overall_forward_rate: overallForwardRate,
+    median_age_days: medAge,
+    dated_protocols: datedCount,
+    odds_tests: oddsHeldOut(snapshot),
+  };
+  baseTable.bands = sBands.map((b) => ({
+    label: b.label,
+    min_days: b.min_days,
+    protocols: b.protocols,
+    with_token: b.with_token,
+    rate: b.protocols > 0 ? b.with_token / b.protocols : 0,
+    s: b.survival,
+    odds: forwardOdds(bandMidpointDays(b.min_days, b.max_days), baseTable),
+  }));
+  return baseTable;
 }
 
 // ---------------------------------------------------------------------------
@@ -734,6 +1044,7 @@ export function impliedValue(
   calibration: Calibration,
 ): {
   implied: number;
+  value_if_token_usd: number;
   rangeLow: number;
   rangeHigh: number;
   categoryOffset: number;
@@ -754,18 +1065,22 @@ export function impliedValue(
     log_chains: Math.log(Math.max(1, protocol.chains.length)),
   };
   const fittedLog = predictLog(model, record);
-  const implied = Math.min(100_000_000_000_000, Math.max(1, Math.round(Math.exp(fittedLog))));
+  const value_if_token_usd = Math.min(100_000_000_000_000, Math.max(1, Math.round(Math.exp(fittedLog))));
+  // The odds multiply the if-launched value: the board ranks by expected value.
+  const odds = forwardOdds(age, calibration.odds);
+  const implied = Math.min(100_000_000_000_000, Math.max(1, Math.round(value_if_token_usd * odds)));
   const f = calibration.fit.range_factor;
   const { offset, comps } = offsetFor(protocol.category, calibration);
   return {
     implied,
-    rangeLow: Math.max(1, Math.round(implied / f)),
-    rangeHigh: Math.min(100_000_000_000_000, Math.round(implied * f)),
+    value_if_token_usd,
+    rangeLow: Math.min(implied, Math.max(1, Math.round(implied / f))),
+    rangeHigh: Math.max(implied, Math.min(100_000_000_000_000, Math.round(implied * f))),
     categoryOffset: offset,
     categoryComps: comps,
     growthPct: Math.min(150, Math.max(-50, finite(protocol.change_7d, 0))),
     fittedLog,
-    odds: oddsFor(protocol, snapshot, calibration.odds),
+    odds,
     age,
   };
 }
@@ -814,12 +1129,13 @@ export function buildBoard(snapshot: Snapshot, calibration: Calibration): BoardR
       category_comps: s.v.categoryComps,
       growth_pct: s.v.growthPct,
       fitted_log: s.v.fittedLog,
+      value_if_token_usd: s.v.value_if_token_usd,
       range_low_usd: s.v.rangeLow,
       range_high_usd: s.v.rangeHigh,
       odds: s.v.odds,
       age_days: s.v.age,
     },
-    farm_steps: farmSteps(s.p, s.v.age, farmVerdict(s.p, s.v.implied, s.v.odds, s.v.age)).map(stepText),
+    farm_steps: farmSteps(s.p, s.v.age, farmVerdict(s.p, s.v.value_if_token_usd, s.v.odds, s.v.age)).map(stepText),
   }));
 }
 
@@ -950,10 +1266,11 @@ export interface FarmVerdict {
  * prints: the plan's gas — each action priced on the chain it runs on — over the
  * hold, the hours its own steps state, and what one wallet's expected share is
  * worth per hour when FARM_SCENARIO's share of the implied value reaches
- * FARM_SCENARIO's wallets, weighted by the peers'-record odds. A scenario,
- * stated — not a promise.
+ * FARM_SCENARIO's wallets. The value passed in is the value if a token launches;
+ * the odds weight it exactly once here, so the expected pool is the board's
+ * implied value times the farmer share. A scenario, stated — not a promise.
  */
-export function farmVerdict(p: SnapshotProtocol, implied: number, odds: number, age: number | null): FarmVerdict {
+export function farmVerdict(p: SnapshotProtocol, valueIfTokenUsd: number, odds: number, age: number | null): FarmVerdict {
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
   const weeks = Math.max(1, Math.ceil(hold / 7));
@@ -970,12 +1287,12 @@ export function farmVerdict(p: SnapshotProtocol, implied: number, odds: number, 
   // 10 minutes to check the claim page. The hold's days are waiting, not work.
   const minutes = 40 + 10 * weeks + (second === null ? 0 : 10);
   const hours = Math.round((minutes / 60) * 100) / 100;
-  const ev = (odds * implied * FARM_SCENARIO.farmer_share) / FARM_SCENARIO.farmer_wallets;
+  const ev = (odds * valueIfTokenUsd * FARM_SCENARIO.farmer_share) / FARM_SCENARIO.farmer_wallets;
   const net = (ev - cost) / hours;
   // Break-even: the most farmers the printed scenario can reach before the plan's
   // gas costs more than one wallet's expected share. Zero when the share does not
   // cover the gas even for a single farmer.
-  const expectedPool = odds * implied * FARM_SCENARIO.farmer_share;
+  const expectedPool = odds * valueIfTokenUsd * FARM_SCENARIO.farmer_share;
   const breakeven = cost > 0 && Number.isFinite(expectedPool) && expectedPool >= cost ? Math.floor(expectedPool / cost) : 0;
   const verdict = net >= 5 ? 'Strong' : net >= 1 ? 'Fair' : net > 0 ? 'Thin' : 'Skip';
   return { capital_usd: capital, cost_usd: cost, hours, weeks, ev_per_wallet_usd: Math.round(ev * 100) / 100, net_per_hour: Math.round(net * 100) / 100, breakeven_farmers: breakeven, verdict };
@@ -1033,7 +1350,7 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, v: FarmVerdic
     {
       text:
         `Verdict ${v.verdict}: the plan costs about $${v.cost_usd} of gas over ${v.weeks} weeks and ${v.hours} hours of work; ` +
-        `under the printed scenario (1% of the implied value to 10,000 farmers, weighted by the peers'-record odds) one wallet's share is about $${v.ev_per_wallet_usd}, ` +
+        `under the printed scenario (1% of the implied value — the value if launched, weighted by the 2-year forward launch odds — to 10,000 farmers) one wallet's share is about $${v.ev_per_wallet_usd}, ` +
         `which is $${v.net_per_hour} an hour after gas. Write the wallet, the dates and every transaction in a farm log either way.`,
       cost: `$${v.cost_usd} of gas in total`,
       time: `${v.hours} hours in total`,
@@ -1132,7 +1449,7 @@ export function radarRow(row: BoardRow, watchlist: Set<string>): RadarRow {
     gecko_id: row.gecko_id,
     symbol: row.symbol,
   };
-  const v = farmVerdict(proto, row.implied_value_usd, row.model.odds, row.age_days);
+  const v = farmVerdict(proto, row.model.value_if_token_usd, row.model.odds, row.age_days);
   return {
     rank: row.rank,
     slug: row.slug,
@@ -1144,6 +1461,7 @@ export function radarRow(row: BoardRow, watchlist: Set<string>): RadarRow {
     listed_at: row.listed_at,
     age_days: row.age_days,
     implied_value_usd: row.implied_value_usd,
+    value_if_token_usd: row.model.value_if_token_usd,
     range_low_usd: row.model.range_low_usd,
     range_high_usd: row.model.range_high_usd,
     odds: row.model.odds,

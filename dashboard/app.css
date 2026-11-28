@@ -162,3 +162,9 @@ footer p { margin: 0 0 6px; }
 .verdict b { margin-right: 6px; }
 .verdict-strong { border-left-color: #3f9e63; }
 .verdict-skip { border-left-color: var(--line-soft); color: var(--ink-soft); }
+
+/* radar-3.3: why-this-rank block and the sandbox odds toggle */
+.why-rank { margin-bottom: 10px; padding: 10px 12px; border-left: 3px solid var(--amber); background: var(--bg-soft); border-radius: 0 8px 8px 0; }
+.why-rank h4 { margin: 0 0 4px; font-size: 13px; }
+.why-rank p { margin: 0; }
+.sandbox input[type="checkbox"] { width: auto; min-height: 18px; }
