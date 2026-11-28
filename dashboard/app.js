@@ -41,7 +41,6 @@
       Object.keys(attrs).forEach(function (k) {
         if (k === 'class') node.className = attrs[k];
         else if (k === 'text') node.textContent = attrs[k];
-        else if (k === 'html') node.innerHTML = attrs[k];
         else if (k.slice(0, 2) === 'on') node.addEventListener(k.slice(2), attrs[k]);
         else if (attrs[k] !== null && attrs[k] !== undefined) node.setAttribute(k, attrs[k]);
       });
@@ -59,11 +58,26 @@
   // ---- the fitted value model, recomputed in the page from the fit in data.js ----
   var TERM_LABEL = { growth: 'Seven-day growth', age: 'Age with no token', chains: 'Chain breadth' };
   function keptTerms() { return DATA.fit.terms.filter(function (t) { return t.kept; }); }
+  function termTest(terms) {
+    var found = null;
+    (DATA.fit.term_tests || []).forEach(function (t) {
+      if (t.terms.length === terms.length && t.terms.every(function (x, i) { return x === terms[i]; })) found = t;
+    });
+    return found;
+  }
   function growthNote() {
     var g = DATA.fit.terms.filter(function (t) { return t.term === 'growth'; })[0];
-    if (!g || !g.kept) return ' The growth term did not beat the term-less model on both tests, so it is not in the price.';
-    if (g.coefficient < 0) return ' The fitted growth coefficient is negative: in the peers\u2019 record, a hot week goes with a lower value on the same TVL, and both tests kept the term anyway. It enters as ln(1 + the week\u2019s change), so one week can tilt a value but never multiply it by an extreme factor.';
-    return ' The fitted growth coefficient is positive: in the peers\u2019 record, a strong week goes with a higher value on the same TVL. It enters as ln(1 + the week\u2019s change), so one week can tilt a value but never multiply it by an extreme factor.';
+    if (g && g.kept) {
+      if (g.coefficient < 0) return ' The fitted growth coefficient is negative: in the peers\u2019 record, a hot week goes with a lower value on the same TVL, and both tests kept the term anyway. It enters as ln(1 + the week\u2019s change), so one week can tilt a value but never multiply it by an extreme factor.';
+      return ' The fitted growth coefficient is positive: in the peers\u2019 record, a strong week goes with a higher value on the same TVL. It enters as ln(1 + the week\u2019s change), so one week can tilt a value but never multiply it by an extreme factor.';
+    }
+    var base = termTest([]);
+    var gt = termTest(['growth']);
+    var at = termTest(['age']);
+    var nums = '';
+    if (base && gt) nums += ' Growth at full weight scores \u00d7' + fmt2(gt.walk_forward_factor) + ' on the temporal test against \u00d7' + fmt2(base.walk_forward_factor) + ' for the term-less model.';
+    if (at) nums += ' Age at full weight scores \u00d7' + fmt2(at.walk_forward_factor) + '.';
+    return ' The growth term did not beat the term-less model on both tests, so it is not in the price.' + nums + ' Age does not price the token either: among the priced peers it carries no signal for market cap, so age enters the model through the odds, where the record shows it matters.';
   }
   function termScaleOf(term) {
     var s = state.termScale[term];
@@ -120,15 +134,27 @@
     var capital = capitalFor(p);
     var hold = holdDaysFor(p.age_days);
     var weeks = Math.max(1, Math.ceil(hold / 7));
-    var gas = gasFor(farmChain(p));
-    var actions = 3 + weeks + ((p.chains || []).length >= 3 ? 1 : 0);
-    var cost = round2(gas * actions);
-    var hours = round2(0.75 + weeks * (10 / 60) + 0.25);
+    var chain = farmChain(p);
+    var gas = gasFor(chain);
+    // The cost is the plan's own steps: three actions on the cheapest chain, one
+    // action a week for the hold, and — for protocols on three or more chains — one
+    // action on a second chain, priced on that chain, not the cheapest.
+    var second = (p.chains || []).length >= 3 ? (p.chains.filter(function (c) { return c !== chain; })[0] || p.chains[1]) : null;
+    var crossGas = second === null ? 0 : gasFor(second);
+    var cost = round2(gas * (3 + weeks) + crossGas);
+    // The hours are the steps' own times: 5 + 15 + 10 minutes to start, 10 minutes
+    // a week for the hold, 10 minutes for the cross-chain action when there is one,
+    // 10 minutes to check the claim page. The hold's days are waiting, not work.
+    var minutes = 40 + 10 * weeks + (second === null ? 0 : 10);
+    var hours = round2(minutes / 60);
     var ev = (p.odds * p.implied_value_usd * DATA.scenario.farmer_share) / DATA.scenario.farmer_wallets;
     var net = (ev - cost) / hours;
+    var expectedPool = p.odds * p.implied_value_usd * DATA.scenario.farmer_share;
+    var breakeven = cost > 0 && isFinite(expectedPool) && expectedPool >= cost ? Math.floor(expectedPool / cost) : 0;
     return {
       capital_usd: capital, cost_usd: cost, hours: hours, weeks: weeks,
       ev_per_wallet_usd: round2(ev), net_per_hour: round2(net),
+      breakeven_farmers: breakeven,
       verdict: net >= 5 ? 'Strong' : net >= 1 ? 'Fair' : net > 0 ? 'Thin' : 'Skip'
     };
   }
@@ -271,7 +297,7 @@
     return el('section', { class: 'lede' },
       el('div', null,
         el('h1', null, 'Every pre-token protocol, ranked by ', el('em', { text: 'implied value' }), '.'),
-        el('p', { text: 'The watchlist is the floor: every protocol with at least $' + Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record. The early radar adds ' + DATA.early_size + ' pre-token protocols below that floor. The value model is fitted on the ' + fit.peers + ' protocols in this snapshot whose token already trades, and every candidate term was challenged on two held-out tests before it could enter the price. Implied value is a model, not a promise \u2014 and never a prediction that a token will be issued.' })
+        el('p', { text: 'The watchlist is the floor: every protocol with at least $' + Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record. The early radar adds ' + DATA.early_size + ' pre-token protocols below that floor. The value model is fitted on the ' + fit.peers + ' protocols in this snapshot whose token already trades at a market cap of $1M or more (' + fit.peers_dust_excluded + ' dust tokens below $1M are left out: their caps are not a price), and every candidate term was challenged on two held-out tests before it could enter the price. Implied value is a model, not a promise \u2014 and never a prediction that a token will be issued.' })
       ),
       el('div', { class: 'facts' },
         el('div', { class: 'fact' }, el('span', { text: 'Watchlist covered' }), el('b', { text: DATA.watchlist_size + ' / ' + DATA.watchlist_size }), el('small', { text: 'every slug on the list is ranked' })),
@@ -401,15 +427,15 @@
         el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
         el('td', { class: 'num ' + (r.change_7d !== null && r.change_7d >= 0 ? 'pos' : 'neg'), text: fmtPct(r.change_7d) }),
         el('td', { class: 'num', text: fmtUsd(r.mcap_usd) }),
-        el('td', { class: 'num', text: r.fdv_tvl === null ? 'n/a' : fmtMult(r.fdv_tvl) }),
+        el('td', { class: 'num', text: r.mcap_tvl === null ? 'n/a' : fmtMult(r.mcap_tvl) }),
         el('td', null, el('span', { class: 'status', text: 'already trades' }))
       ));
     });
     return el('div', { class: 'panel' },
       el('div', { class: 'table-wrap' },
         el('table', null,
-          el('caption', { class: 'sub', text: 'Token live: these protocols already trade, so their market cap is a fact, not a model. They are the peers the value model was fitted on (' + DATA.fit.peers + ' with a market cap on live TVL), shown here by market cap. They are set aside from the pre-token ranking.' }),
-          el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Status' }), el('th', { scope: 'col', text: 'Protocol' }), el('th', { scope: 'col', text: 'TVL' }), el('th', { scope: 'col', text: '7d' }), el('th', { scope: 'col', text: 'Market cap' }), el('th', { scope: 'col', text: 'FDV / TVL' }), el('th', { scope: 'col', text: 'Token' }))),
+          el('caption', { class: 'sub', text: 'Token live: these protocols already trade, so their market cap is a fact, not a model. They are the peers the value model was fitted on (' + DATA.fit.peers + ' of them priced at $1M or more), shown here by market cap. They are set aside from the pre-token ranking.' }),
+          el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Status' }), el('th', { scope: 'col', text: 'Protocol' }), el('th', { scope: 'col', text: 'TVL' }), el('th', { scope: 'col', text: '7d' }), el('th', { scope: 'col', text: 'Market cap' }), el('th', { scope: 'col', text: 'Mcap / TVL' }), el('th', { scope: 'col', text: 'Token' }))),
           tbody
         )
       )
@@ -462,28 +488,34 @@
     var recomputed = impliedOf(row);
     var steps = farmSteps(row);
     var v = farmVerdict(row);
-    var comps = DATA.live.filter(function (l) { return (l.category || 'Other') === (row.category || 'Other'); });
+    var compEntry = null;
+    (DATA.comps || []).forEach(function (c) { if (c.category === (row.category || 'Other')) compEntry = c; });
+    var allComp = null;
+    (DATA.comps || []).forEach(function (c) { if (c.category === 'ALL') allComp = c; });
     var compBlock;
-    if (comps.length > 0) {
-      var rows = comps.map(function (l) {
+    if (compEntry && compEntry.peers.length > 0) {
+      var rows = compEntry.peers.map(function (l) {
         return el('tr', null,
           el('td', { text: l.name }),
           el('td', { class: 'num', text: fmtUsd(l.tvl_usd) }),
           el('td', { class: 'num', text: fmtUsd(l.mcap_usd) }),
-          el('td', { class: 'num', text: l.fdv_tvl === null ? 'n/a' : fmtMult(l.fdv_tvl) })
+          el('td', { class: 'num', text: l.mcap_tvl === null ? 'n/a' : fmtMult(l.mcap_tvl) })
         );
       });
-      compBlock = el('table', { class: 'comps' },
-        el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Live in this category' }), el('th', { scope: 'col', text: 'TVL' }), el('th', { scope: 'col', text: 'Market cap' }), el('th', { scope: 'col', text: 'FDV / TVL' }))),
-        el('tbody', null, rows)
+      compBlock = el('div', null,
+        el('table', { class: 'comps' },
+          el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Live in this category' }), el('th', { scope: 'col', text: 'TVL' }), el('th', { scope: 'col', text: 'Market cap' }), el('th', { scope: 'col', text: 'Mcap / TVL' }))),
+          el('tbody', null, rows)
+        ),
+        el('p', { class: 'sub', text: 'Category median multiple: ' + (compEntry.median_mcap_tvl === null ? 'n/a' : fmtMult(compEntry.median_mcap_tvl)) + ' across ' + compEntry.peer_count + ' live-token protocol' + (compEntry.peer_count === 1 ? '' : 's') + '. The fit still prices this row: the category offset on the left says what the fit found for its kind.' })
       );
     } else {
-      compBlock = el('p', { class: 'sub', text: 'No live-token protocol of this category is in the top 24 by market cap. The fit still prices this row: the category offset below says what the fit found for its kind.' });
+      compBlock = el('p', { class: 'sub', text: 'No live-token protocol of this category is in the snapshot. The field median multiple across ' + (allComp ? allComp.peer_count : 0) + ' live-token protocols is ' + (allComp && allComp.median_mcap_tvl !== null ? fmtMult(allComp.median_mcap_tvl) : 'n/a') + '. The fit still prices this row: the category offset on the left says what the fit found for its kind.' });
     }
     var eqRows = [
       el('div', null, el('span', { text: 'TVL' }), el('b', { class: 'num', text: fmtUsd(row.tvl_usd) })),
       el('div', null, el('span', { text: 'Fitted line (intercept ' + fmt2(fit.intercept) + ', TVL slope ' + fmt2(fit.tvl_slope) + ')' }), el('b', { class: 'num', text: fmtUsd(Math.exp(fit.intercept + fit.tvl_slope * Math.log(Math.max(1, row.tvl_usd)))) })),
-      el('div', null, el('span', { text: 'Category offset' }), el('b', { class: 'num', text: '\u00d7' + fmt2(Math.exp(row.category_offset)) + (row.category_comps > 0 ? ' (' + row.category_comps + ' peers)' : ' (no offset: under 3 peers)') }))
+      el('div', null, el('span', { text: 'Category offset' }), el('b', { class: 'num', text: '\u00d7' + fmt2(Math.exp(row.category_offset)) + (row.category_comps > 0 ? ' (' + row.category_comps + ' peers, pooled)' : ' (no offset: under 3 peers)') }))
     ];
     keptTerms().forEach(function (t) {
       var contribution = Math.exp(t.coefficient * termFeature(t.term, row));
@@ -515,7 +547,7 @@
           el('h3', { text: 'Farm plan' }),
           el('div', { class: 'verdict verdict-' + v.verdict.toLowerCase() },
             el('b', { text: 'Verdict: ' + v.verdict }),
-            el('span', { text: ' $' + v.net_per_hour + ' an hour after gas under the printed scenario. The plan runs on ' + farmChain(row) + ', the cheapest chain this protocol runs on, costs about $' + v.cost_usd + ' of gas over ' + v.weeks + ' weeks, and puts $' + v.capital_usd + ' of capital to work (the capital comes back; the gas does not).' })
+            el('span', { text: ' $' + v.net_per_hour + ' an hour after gas under the printed scenario. The plan runs on ' + farmChain(row) + ', the cheapest chain this protocol runs on, costs about $' + v.cost_usd + ' of gas over ' + v.weeks + ' weeks, and puts $' + v.capital_usd + ' of capital to work (the capital comes back; the gas does not).' + (v.breakeven_farmers > 0 ? ' It breaks even while the airdrop reaches at most ' + v.breakeven_farmers.toLocaleString('en-US') + ' farmers.' : ' It does not break even even for a single farmer under the printed scenario.') })
           ),
           el('ol', { class: 'steps' }, steps.map(function (s) {
             var at = s.indexOf(' Cost: ');
@@ -571,7 +603,7 @@
     return el('div', { class: 'two-col' },
       el('section', { class: 'panel pad' },
         el('h2', { text: 'How implied value is computed' }),
-        el('p', { class: 'sub', text: 'One fitted function of the snapshot\u2019s own figures scores every row; no protocol name is special-cased. The function was fitted on the ' + fit.peers + ' protocols in this snapshot whose token already trades (' + fit.peers_dated + ' of them carry a listing date), then challenged on peers it never fitted.' }),
+        el('p', { class: 'sub', text: 'One fitted function of the snapshot\u2019s own figures scores every row; no protocol name is special-cased. The function was fitted on the ' + fit.peers + ' priced protocols in this snapshot whose token already trades at $1M or more (' + fit.peers_dated + ' of them carry a listing date; ' + fit.peers_dust_excluded + ' dust tokens below $1M are left out), then challenged on peers it never fitted.' }),
         el('div', { class: 'formula' }, 'log(value) = ' + fmt2(fit.intercept) + ' + ' + fmt2(fit.tvl_slope) + ' \u00d7 log(TVL) + category offset' + (keptTerms().length > 0 ? ' + terms level (' + fmtSigned(fit.terms_intercept || 0) + ')' : '') + keptTerms().map(function (t) { return ' + (' + fmtSigned(t.coefficient) + ') \u00d7 ' + t.term; }).join('')),
         el('div', { class: 'table-wrap' },
           el('table', { class: 'calib' },
@@ -593,7 +625,7 @@
             el('tbody', null, oddsRows)
           )
         ),
-        el('p', { class: 'sub', text: 'Category offsets: what the fit adds for a kind, as a multiplier on the fitted line, from the peers in that kind. Kinds with fewer than three traded peers get no offset.' }),
+        el('p', { class: 'sub', text: 'Category offsets: what the fit adds for a kind, as a multiplier on the fitted line, from the peers in that kind. Kinds with fewer than three traded peers get no offset. Each offset is shrunk by n/(n+' + fit.pool_k + '), so a kind with three peers does not carry a full median.' }),
         el('div', { class: 'table-wrap' },
           el('table', { class: 'calib' },
             el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Category' }), el('th', { scope: 'col', text: 'Offset' }), el('th', { scope: 'col', text: 'Peers' }))),

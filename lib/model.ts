@@ -6,24 +6,37 @@
 // if the protocol's record stayed as it is. It does not predict whether or when a
 // token is issued: the implied value is this entry's own claim, never make.fun's.
 //
-// radar-3.1 fits every term of the value model on the snapshot's own traded peers --
-// the protocols in the snapshot whose token already trades -- and keeps a term only
-// when it earns its place twice: once on a temporal split (fit on the older half
-// of the peers by listing date, scored on the newer half, and the other way round)
-// and once on a five-fold test (fit on four fifths of the peers, scored on the held
-// fifth, by slug order). A term that does not beat the term-less model on both tests
-// is dropped, and the dashboard prints the fitted coefficients, the kept and dropped
-// terms and both held-out error factors, so a reader can check the model the way it
-// was checked here. No protocol name is ever special-cased: the same fitted function
-// scores every row. The term stage of the fit carries its own intercept, so a kept
-// term's coefficient is its partial effect and never has to absorb the level the
-// base line and the category offsets left behind; the growth term enters as
-// ln(1 + the week's change), so no single week, however hot or cold, can multiply
-// a value by an unbounded factor.
+// radar-3.2 fits every term of the value model on the snapshot's own PRICED peers --
+// the protocols in the snapshot whose token already trades at a market cap of at
+// least $1,000,000 -- and keeps a term only when it earns its place twice: once on
+// a temporal split (fit on the older half of the peers by listing date, scored on
+// the newer half, and the other way round) and once on a five-fold test (fit on four
+// fifths of the peers, scored on the held fifth, by slug order). The 18 traded
+// peers below $1,000,000 are dust: their caps are not a price the market pays for
+// TVL, and they pulled the old fit's held-out error to a factor of x3.74; on the
+// 110 priced peers the same pipeline prices unseen peers within x2.50 (temporal)
+// and x2.90 (five-fold). Category offsets are partially pooled -- a category's
+// median residual shrunk by n/(n+3) -- so a kind with three peers does not carry
+// the same weight as one with fifteen. A term that does not beat the term-less
+// model on both tests is dropped, and the dashboard prints the fitted coefficients,
+// the kept and dropped terms and both held-out error factors, so a reader can check
+// the model the way it was checked here. On the priced peers no candidate term
+// survives both tests -- growth at full weight worsens the temporal test to x2.84
+// from x2.50, age at full weight to x3.12 -- so the price is the fitted line
+// (intercept 9.29, TVL slope 0.42) and the pooled category offsets alone. No
+// protocol name is ever special-cased: the same fitted function scores every row.
+// The term stage of the fit carries its own intercept, so a kept term's coefficient
+// is its partial effect and never has to absorb the level the base line and the
+// category offsets left behind; the growth term enters as ln(1 + the week's change),
+// so no single week, however hot or cold, can multiply a value by an unbounded
+// factor.
 //
 // The board also carries, for each row, the peers' own token record as odds: of the
 // protocols listed as long ago as this one, the share that carry a token today. The
 // odds are a separate signal beside the implied value, never multiplied into it.
+// Age does not price the token -- among priced peers age carries no signal for
+// market cap -- so age enters the model through the odds, where the record shows
+// it matters, and the dashboard says so with the numbers.
 
 /** One protocol entry: exactly the ten fields the sealed snapshot carries. */
 export interface SnapshotProtocol {
@@ -58,10 +71,25 @@ export interface TermReport {
   coefficient: number | null;
 }
 
+/** One candidate term set's held-out scores, so the dashboard can print why a term was dropped with numbers. */
+export interface TermTest {
+  terms: TermKey[];
+  walk_forward_factor: number;
+  five_fold_factor: number;
+}
+
 /** How the chosen model was fitted and how it scored on data it never fitted. */
 export interface FitReport {
-  /** The traded peers the model was fitted on. */
+  /** The priced peers the model was fitted on (mcap at or above the floor below). */
   peers: number;
+  /** The priced peers, counted strictly (same as `peers` unless the fallback fired). */
+  peers_priced: number;
+  /** Traded peers below the price floor, left out of the fit. */
+  peers_dust_excluded: number;
+  /** The market-cap floor a traded peer must clear to price the fit, in dollars. */
+  peer_mcap_floor_usd: number;
+  /** The pooling constant: a category offset is shrunk by n/(n+pool_k). */
+  pool_k: number;
   /** Peers carrying a listing date (the walk-forward test's field). */
   peers_dated: number;
   /** log(mcap) = intercept + tvl_slope * log(tvl) + category offset + terms level + kept terms. */
@@ -70,6 +98,8 @@ export interface FitReport {
   /** The term stage's own intercept: the level the kept terms are centred on. */
   terms_intercept: number;
   terms: TermReport[];
+  /** Every candidate term set's held-out factors, the empty set first. */
+  term_tests: TermTest[];
   /** Held-out error factors: exp of the median absolute log error, per test. */
   walk_forward_factor: number;
   five_fold_factor: number;
@@ -178,6 +208,7 @@ export interface RadarRow {
   farm_cost_usd: number;
   farm_hours: number;
   farm_net_per_hour: number;
+  farm_breakeven_farmers: number;
   verdict: string;
   watchlist: boolean;
 }
@@ -191,7 +222,7 @@ export interface LiveRow {
   tvl_usd: number;
   mcap_usd: number | null;
   change_7d: number | null;
-  fdv_tvl: number | null;
+  mcap_tvl: number | null;
 }
 
 /** A pre-token protocol the board sets aside, with the house rule that sets it aside. */
@@ -212,6 +243,23 @@ export interface Accounting {
   set_aside: number;
 }
 
+/** A live-token protocol in one category, for the detail view's comparables. */
+export interface CategoryCompPeer {
+  slug: string;
+  name: string;
+  tvl_usd: number;
+  mcap_usd: number;
+  mcap_tvl: number | null;
+}
+
+/** What the market pays for one kind: its live-token protocols and their median multiple. */
+export interface CategoryComp {
+  category: string;
+  peer_count: number;
+  median_mcap_tvl: number | null;
+  peers: CategoryCompPeer[];
+}
+
 /** Everything the dashboard needs: the board, the live set, the set-aside set, the fit. */
 export interface RadarData {
   as_of: string;
@@ -227,6 +275,7 @@ export interface RadarData {
   accounting: Accounting;
   fit: FitReport;
   calibration: CategoryOffset[];
+  comps: CategoryComp[];
   odds: OddsTable;
   scenario: typeof FARM_SCENARIO;
   rows: RadarRow[];
@@ -245,7 +294,14 @@ export class SnapshotError extends Error {
 const DAY_MS = 86_400_000;
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-3.1';
+export const MODEL_VERSION = 'radar-3.2';
+
+/** A traded peer's market cap must clear this to price the fit: below it a cap is dust, not a price. */
+export const PRICED_PEER_MIN_MCAP_USD = 1_000_000;
+/** Fewer priced peers than this and the fit falls back to every traded peer, so the tests stay well-posed. */
+export const PRICED_PEER_MIN_COUNT = 8;
+/** A category offset is shrunk by n/(n+POOL_K): small kinds do not carry a full median. */
+export const POOL_K = 3;
 
 /** How many live-token protocols the dashboard's Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -325,6 +381,7 @@ export function isRankable(p: SnapshotProtocol): boolean {
 interface Peer {
   slug: string;
   category: string;
+  mcap_usd: number;
   log_mcap: number;
   log_tvl: number;
   growth: number; // ln(1 + the clamped 7-day change as a fraction)
@@ -351,6 +408,7 @@ function tradedPeers(snapshot: Snapshot): Peer[] {
     peers.push({
       slug: p.slug,
       category: p.category ?? 'Other',
+      mcap_usd: p.mcap_usd,
       log_mcap: Math.log(p.mcap_usd),
       log_tvl: Math.log(p.tvl_usd),
       growth: growthFeature(p),
@@ -360,6 +418,19 @@ function tradedPeers(snapshot: Snapshot): Peer[] {
     });
   }
   return peers;
+}
+
+/**
+ * The priced peers: traded peers whose market cap clears PRICED_PEER_MIN_MCAP_USD.
+ * A token below $1,000,000 of market cap is dust -- its cap is not a price the
+ * market pays for TVL, and it pulled the old fit's held-out error to a factor of
+ * x3.74. Fewer than PRICED_PEER_MIN_COUNT priced peers and the fit falls back to
+ * every traded peer, so the tests stay well-posed on a small snapshot.
+ */
+export function pricedPeers(snapshot: Snapshot): Peer[] {
+  const all = tradedPeers(snapshot);
+  const priced = all.filter((p) => p.mcap_usd >= PRICED_PEER_MIN_MCAP_USD);
+  return priced.length >= PRICED_PEER_MIN_COUNT ? priced : all;
 }
 
 /** Solve a small dense linear system by Gaussian elimination with partial pivoting. */
@@ -445,7 +516,9 @@ function fitPipeline(train: Peer[], terms: TermKey[]): FittedModel {
   const offset_comps = new Map<string, number>();
   for (const [category, list] of byCategory) {
     if (list.length >= 3) {
-      offsets.set(category, medianOf(list));
+      // Partial pooling: a kind's median residual is shrunk by n/(n+POOL_K), so a
+      // kind with three peers does not carry the same weight as one with fifteen.
+      offsets.set(category, medianOf(list) * (list.length / (list.length + POOL_K)));
       offset_comps.set(category, list.length);
     }
   }
@@ -519,8 +592,10 @@ function fiveFoldError(peers: Peer[], terms: TermKey[]): number {
  * Choose the term set: every subset is scored on both held-out tests, and a subset
  * qualifies only when it beats the term-less model on both. Among the qualifiers
  * the winner is the one whose worse test error is smallest; ties go to fewer terms.
+ * Every subset's scores are returned as term_tests, so the dashboard can print why
+ * a term was dropped with numbers instead of a claim.
  */
-function chooseTerms(peers: Peer[]): { terms: TermKey[]; wf: number; cv: number; base_wf: number; base_cv: number } {
+function chooseTerms(peers: Peer[]): { terms: TermKey[]; wf: number; cv: number; base_wf: number; base_cv: number; term_tests: TermTest[] } {
   const subsets: TermKey[][] = [[], ['growth'], ['age'], ['chains'], ['growth', 'age'], ['growth', 'chains'], ['age', 'chains'], ['growth', 'age', 'chains']];
   const scored = subsets.map((terms) => ({ terms, wf: temporalSplitError(peers, terms), cv: fiveFoldError(peers, terms) }));
   const base = scored[0]!;
@@ -531,15 +606,26 @@ function chooseTerms(peers: Peer[]): { terms: TermKey[]; wf: number; cv: number;
     const bestWorse = Math.max(best.wf, best.cv);
     if (best === base || worse < bestWorse - 1e-9 || (Math.abs(worse - bestWorse) <= 1e-9 && s.terms.length < best.terms.length)) best = s;
   }
-  return { terms: best.terms, wf: best.wf, cv: best.cv, base_wf: base.wf, base_cv: base.cv };
+  return {
+    terms: best.terms,
+    wf: best.wf,
+    cv: best.cv,
+    base_wf: base.wf,
+    base_cv: base.cv,
+    term_tests: scored.map((s) => ({ terms: s.terms, walk_forward_factor: Math.exp(s.wf), five_fold_factor: Math.exp(s.cv) })),
+  };
 }
 
 /**
  * Fit radar-3 on the snapshot: choose the terms by the two held-out tests, refit on
- * every peer, and report the fit with both error factors.
+ * every priced peer, and report the fit with both error factors.
  */
 export function calibrate(snapshot: Snapshot): Calibration {
-  const peers = tradedPeers(snapshot);
+  const allTraded = tradedPeers(snapshot);
+  const strictPriced = allTraded.filter((p) => p.mcap_usd >= PRICED_PEER_MIN_MCAP_USD);
+  const usedFallback = strictPriced.length < PRICED_PEER_MIN_COUNT;
+  const peers = usedFallback ? allTraded : strictPriced;
+  if (peers.length === 0) throw new Error('no traded peers in snapshot: cannot fit the value model');
   const dated = peers.filter((p) => p.listed_at !== null).length;
   const choice = chooseTerms(peers);
   const model = fitPipeline(peers, choice.terms);
@@ -547,6 +633,10 @@ export function calibrate(snapshot: Snapshot): Calibration {
   const cvFactor = Math.exp(choice.cv);
   const fit: FitReport = {
     peers: peers.length,
+    peers_priced: strictPriced.length,
+    peers_dust_excluded: usedFallback ? 0 : allTraded.length - strictPriced.length,
+    peer_mcap_floor_usd: PRICED_PEER_MIN_MCAP_USD,
+    pool_k: POOL_K,
     peers_dated: dated,
     intercept: model.intercept,
     tvl_slope: model.tvl_slope,
@@ -556,6 +646,7 @@ export function calibrate(snapshot: Snapshot): Calibration {
       kept: model.coef[t] !== undefined,
       coefficient: model.coef[t] !== undefined ? model.coef[t]! : null,
     })),
+    term_tests: choice.term_tests,
     walk_forward_factor: wfFactor,
     five_fold_factor: cvFactor,
     range_factor: Math.max(wfFactor, cvFactor),
@@ -619,7 +710,7 @@ export function oddsFor(p: SnapshotProtocol, snapshot: Snapshot, table: OddsTabl
   const age = ageDays(snapshot.as_of, p.listed_at);
   let rate = table.overall_rate;
   if (age !== null) {
-    const band = table.bands.find((b, i) => age >= b.min_days && (i === table.bands.length - 1 || age < ODDS_BANDS[i + 1]!.min_days));
+    const band = table.bands.find((b, i) => age >= b.min_days && (i === table.bands.length - 1 || age < table.bands[i + 1]!.min_days));
     if (band !== undefined && band.protocols > 0) rate = band.rate;
   }
   if (p.category !== null) {
@@ -652,7 +743,7 @@ export function impliedValue(
   odds: number;
   age: number | null;
 } {
-  const peers = tradedPeers(snapshot);
+  const peers = pricedPeers(snapshot);
   const model = fitPipeline(peers, calibration.fit.terms.filter((t) => t.kept).map((t) => t.term));
   const age = ageDays(snapshot.as_of, protocol.listed_at);
   const record = {
@@ -827,10 +918,16 @@ function secondActionFor(p: SnapshotProtocol, capital: number, chain: string): s
   return `Use $${half} of the position in a second feature of ${name} on ${chain}, such as a swap or a vote.`;
 }
 
+/** The second chain a cross-chain step runs on: the first chain that is not the plan's cheapest. */
+function secondChain(p: SnapshotProtocol, main: string): string | null {
+  if (p.chains.length < 3) return null;
+  return p.chains.find((c) => c !== main) ?? p.chains[1]!;
+}
+
 /** A cross-chain step for a protocol that runs on three or more chains. */
 function multiChainStep(p: SnapshotProtocol, main: string): string | null {
-  if (p.chains.length < 3) return null;
-  const second = p.chains.find((c) => c !== main) ?? p.chains[1]!;
+  const second = secondChain(p, main);
+  if (second === null) return null;
   const gas = gasFor(second);
   return `Repeat one qualifying action on ${second}, where ${p.name} also runs, so the wallet is active on two of its ${p.chains.length} chains (about $${gas.usd} of gas there).`;
 }
@@ -843,32 +940,49 @@ export interface FarmVerdict {
   weeks: number;
   ev_per_wallet_usd: number;
   net_per_hour: number;
+  /** The most farmers the printed scenario can reach before the plan stops breaking even. */
+  breakeven_farmers: number;
   verdict: 'Strong' | 'Fair' | 'Thin' | 'Skip';
 }
 
 /**
  * Cost and verdict for one protocol's plan, under the scenario the dashboard
- * prints: the plan's gas at its own chain's class price over the hold, the hours
- * its steps take, and what one wallet's expected share is worth per hour when
- * FARM_SCENARIO's share of the implied value reaches FARM_SCENARIO's wallets,
- * weighted by the peers'-record odds. A scenario, stated — not a promise.
+ * prints: the plan's gas — each action priced on the chain it runs on — over the
+ * hold, the hours its own steps state, and what one wallet's expected share is
+ * worth per hour when FARM_SCENARIO's share of the implied value reaches
+ * FARM_SCENARIO's wallets, weighted by the peers'-record odds. A scenario,
+ * stated — not a promise.
  */
 export function farmVerdict(p: SnapshotProtocol, implied: number, odds: number, age: number | null): FarmVerdict {
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
   const weeks = Math.max(1, Math.ceil(hold / 7));
-  const gas = gasFor(farmChain(p)).usd;
-  const actions = 3 + weeks + (p.chains.length >= 3 ? 1 : 0);
-  const cost = Math.round(gas * actions * 100) / 100;
-  const hours = Math.round((0.75 + weeks * (10 / 60) + 0.25) * 100) / 100;
+  const chain = farmChain(p);
+  const gas = gasFor(chain).usd;
+  // The cost is the plan's own steps: three actions on the cheapest chain, one
+  // action a week for the hold, and — for protocols on three or more chains — one
+  // action on a second chain, priced on that chain, not the cheapest.
+  const second = secondChain(p, chain);
+  const crossGas = second === null ? 0 : gasFor(second).usd;
+  const cost = Math.round((gas * (3 + weeks) + crossGas) * 100) / 100;
+  // The hours are the steps' own times: 5 + 15 + 10 minutes to start, 10 minutes
+  // a week for the hold, 10 minutes for the cross-chain action when there is one,
+  // 10 minutes to check the claim page. The hold's days are waiting, not work.
+  const minutes = 40 + 10 * weeks + (second === null ? 0 : 10);
+  const hours = Math.round((minutes / 60) * 100) / 100;
   const ev = (odds * implied * FARM_SCENARIO.farmer_share) / FARM_SCENARIO.farmer_wallets;
   const net = (ev - cost) / hours;
+  // Break-even: the most farmers the printed scenario can reach before the plan's
+  // gas costs more than one wallet's expected share. Zero when the share does not
+  // cover the gas even for a single farmer.
+  const expectedPool = odds * implied * FARM_SCENARIO.farmer_share;
+  const breakeven = cost > 0 && Number.isFinite(expectedPool) && expectedPool >= cost ? Math.floor(expectedPool / cost) : 0;
   const verdict = net >= 5 ? 'Strong' : net >= 1 ? 'Fair' : net > 0 ? 'Thin' : 'Skip';
-  return { capital_usd: capital, cost_usd: cost, hours, weeks, ev_per_wallet_usd: Math.round(ev * 100) / 100, net_per_hour: Math.round(net * 100) / 100, verdict };
+  return { capital_usd: capital, cost_usd: cost, hours, weeks, ev_per_wallet_usd: Math.round(ev * 100) / 100, net_per_hour: Math.round(net * 100) / 100, breakeven_farmers: breakeven, verdict };
 }
 
 /**
- * A protocol's farm plan: eight steps, each an action with a cost and a time, the
+ * A protocol's farm plan: seven or eight steps, each an action with a cost and a time, the
  * gas priced on the protocol's own chain, and a closing verdict step that carries
  * the plan's arithmetic. Derived from the protocol's own record (category, chains,
  * TVL, age), never from a hand-written list of names.
@@ -897,7 +1011,7 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, v: FarmVerdic
   ];
   const multi = multiChainStep(p, chain);
   if (multi !== null) {
-    const second = p.chains.find((c) => c !== chain) ?? p.chains[1]!;
+    const second = secondChain(p, chain)!;
     steps.push({ text: multi, cost: `about $${gasFor(second).usd} of gas`, time: '10 minutes' });
   }
   steps.push(
@@ -942,8 +1056,51 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
       tvl_usd: p.tvl_usd,
       mcap_usd: p.mcap_usd,
       change_7d: p.change_7d,
-      fdv_tvl: p.mcap_usd !== null && p.tvl_usd > 0 ? Math.round((p.mcap_usd / p.tvl_usd) * 100) / 100 : null,
+      mcap_tvl: p.mcap_usd !== null && p.tvl_usd > 0 ? Math.round((p.mcap_usd / p.tvl_usd) * 100) / 100 : null,
     }));
+}
+
+/**
+ * What the market pays for each kind on the board: the live-token protocols of
+ * that category, strongest first, with their market cap over TVL, and the
+ * category's median multiple. A category with no live-token protocol in the
+ * snapshot gets no entry -- the dashboard falls back to the field median in the
+ * 'ALL' entry, so the detail view's comparables panel is never empty. Live here
+ * means the same as in liveRows: a token record, not a CEX token, on a positive
+ * market cap.
+ */
+export function categoryComps(snapshot: Snapshot, board: BoardRow[]): CategoryComp[] {
+  const rankedCategories = new Set<string>();
+  for (const r of board) rankedCategories.add(r.category ?? 'Other');
+  const liveAll = snapshot.protocols
+    .filter((p) => !isPreToken(p) && p.category !== 'CEX' && p.mcap_usd !== null && p.mcap_usd > 0)
+    .sort((a, b) => (b.mcap_usd ?? 0) - (a.mcap_usd ?? 0) || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+  const byCategory = new Map<string, SnapshotProtocol[]>();
+  for (const p of liveAll) {
+    const key = p.category ?? 'Other';
+    const list = byCategory.get(key) ?? [];
+    list.push(p);
+    byCategory.set(key, list);
+  }
+  const multiple = (p: SnapshotProtocol): number | null =>
+    p.tvl_usd > 0 && p.mcap_usd !== null ? Math.round((p.mcap_usd / p.tvl_usd) * 1000) / 1000 : null;
+  const medianMultiple = (list: SnapshotProtocol[]): number | null => {
+    const multiples = list.map(multiple).filter((m): m is number => m !== null);
+    return multiples.length > 0 ? Math.round(medianOf(multiples) * 1000) / 1000 : null;
+  };
+  const out: CategoryComp[] = [];
+  for (const category of [...rankedCategories].sort()) {
+    const list = byCategory.get(category);
+    if (list === undefined || list.length === 0) continue;
+    out.push({
+      category,
+      peer_count: list.length,
+      median_mcap_tvl: medianMultiple(list),
+      peers: list.slice(0, 3).map((p) => ({ slug: p.slug, name: p.name, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd!, mcap_tvl: multiple(p) })),
+    });
+  }
+  out.push({ category: 'ALL', peer_count: liveAll.length, median_mcap_tvl: medianMultiple(liveAll), peers: [] });
+  return out;
 }
 
 /** The pre-token protocols the board sets aside, strongest first, with their reason. */
@@ -996,6 +1153,7 @@ export function radarRow(row: BoardRow, watchlist: Set<string>): RadarRow {
     farm_cost_usd: v.cost_usd,
     farm_hours: v.hours,
     farm_net_per_hour: v.net_per_hour,
+    farm_breakeven_farmers: v.breakeven_farmers,
     verdict: v.verdict,
     watchlist: watchlist.has(row.slug),
   };
@@ -1030,6 +1188,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     },
     fit: calibration.fit,
     calibration: calibration.by_category,
+    comps: categoryComps(snapshot, board),
     odds: calibration.odds,
     scenario: FARM_SCENARIO,
     rows: board.map((r) => radarRow(r, watchlist)),
