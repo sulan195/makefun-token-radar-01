@@ -59,7 +59,7 @@
     return node;
   }
 
-  var TERM_LABEL = { growth: 'Seven-day growth', age: 'Age with no token', chains: 'Chain breadth' };
+  var TERM_LABEL = { growth: 'Seven-day growth', age: 'Age with no token', chains: 'Chain breadth', noise: 'Noise control (slug hash)' };
   function keptTerms() { return DATA.fit.terms.filter(function (t) { return t.kept; }); }
   function termTest(terms) {
     var found = null;
@@ -77,9 +77,11 @@
     var base = termTest([]);
     var gt = termTest(['growth']);
     var at = termTest(['age']);
+    var nt = termTest(['noise']);
     var nums = '';
     if (base && gt) nums += ' Growth at full weight scores \u00d7' + fmt2(gt.walk_forward_factor) + ' on the temporal test against \u00d7' + fmt2(base.walk_forward_factor) + ' for the term-less model.';
     if (at) nums += ' Age at full weight scores \u00d7' + fmt2(at.walk_forward_factor) + '.';
+    if (nt) nums += ' A noise control \u2014 a hash of the slug, with no economic meaning \u2014 scores \u00d7' + fmt2(nt.walk_forward_factor) + ' temporal and \u00d7' + fmt2(nt.five_fold_factor) + ' five-fold, and is dropped: the two tests reject a term with nothing behind it.';
     var ot = DATA.odds && DATA.odds.odds_tests;
     var oddsNums = ot && ot.temporal_logloss !== null
       ? ' The age-band record beats the base rate on all four odds checks: temporal log-loss ' + fmt3(ot.temporal_logloss) + ' vs ' + fmt3(ot.base_temporal_logloss) + ', five-fold log-loss ' + fmt3(ot.five_fold_logloss) + ' vs ' + fmt3(ot.base_five_fold_logloss) + ', temporal Brier ' + fmt3(ot.temporal_brier) + ' vs ' + fmt3(ot.base_temporal_brier) + ', five-fold Brier ' + fmt3(ot.five_fold_brier) + ' vs ' + fmt3(ot.base_five_fold_brier) + '.'
@@ -662,7 +664,7 @@
             el('tbody', null, termRows)
           )
         ),
-        el('p', { class: 'sub', text: 'A term was kept only when it beat the term-less model on both held-out tests: a temporal split (fit on the older half of the peers by listing date, scored on the newer half, and the other way round) at \u00d7' + fmt2(fit.walk_forward_factor) + ', and five-fold (each fifth of the peers held out once, by slug order) at \u00d7' + fmt2(fit.five_fold_factor) + (fit.loo_factor ? ', leave-one-out at \u00d7' + fmt2(fit.loo_factor) : '') + '. The term-less model\u2019s worse factor is \u00d7' + fmt2(fit.base_factor) + '. Read \u00d7' + fmt2(fit.range_factor) + ' as: half of the traded peers\u2019 market values fall within that factor of this model\u2019s price when the model never saw them.' + growthNote() }),
+        el('p', { class: 'sub', text: 'A term was kept only when it beat the term-less model on both held-out tests: a temporal split (fit on the older half of the peers by listing date, scored on the newer half, and the other way round) at \u00d7' + fmt2(fit.walk_forward_factor) + ', and five-fold (each fifth of the peers held out once, by slug order) at \u00d7' + fmt2(fit.five_fold_factor) + (fit.loo_factor ? ', leave-one-out at \u00d7' + fmt2(fit.loo_factor) : '') + '. The term-less model\u2019s worse factor is \u00d7' + fmt2(fit.base_factor) + '. Read \u00d7' + fmt2(fit.range_factor) + ' as a typical range: ' + (isFinite(fit.range_coverage) ? Math.round(fit.range_coverage * 100) + '% of held-out peers\u2019 market values fall inside it' : 'half of the traded peers\u2019 market values fall within that factor of this model\u2019s price when the model never saw them') + (isFinite(fit.range_factor_90) ? '; a 90% range would need \u00d7' + fmt2(fit.range_factor_90) : '') + '.' + growthNote() }),
         el('h3', { text: 'Try the model yourself' }),
         el('div', { class: 'sandbox' }, sandboxFields),
         el('p', { class: 'sub', text: sandboxActive() ? 'Sandbox on: the board above is re-scored with your settings (value-if-launched when forward odds is unchecked); ranges, odds and verdicts stay the fitted ones.' : 'Scale category offsets or toggle the forward 2y odds multiplier and the whole board re-scores at once.' })

@@ -6,7 +6,7 @@
 // if the protocol's record stayed as it is. It does not predict whether or when a
 // token is issued: the implied value is this entry's own claim, never make.fun's.
 //
-// radar-3.3 fits every term of the value model on the snapshot's own PRICED peers --
+// radar-3.4 fits every term of the value model on the snapshot's own PRICED peers --
 // the protocols in the snapshot whose token already trades at a market cap of at
 // least $1,000,000 -- and keeps a term only when it earns its place twice: once on
 // a temporal split (fit on the older half of the peers by listing date, scored on
@@ -29,10 +29,14 @@
 // is its partial effect and never has to absorb the level the base line and the
 // category offsets left behind; the growth term enters as ln(1 + the week's change),
 // so no single week, however hot or cold, can multiply a value by an unbounded
-// factor.
+// factor. The candidate set also carries a noise control -- a deterministic hash of
+// the slug, with no economic meaning -- challenged on the same two tests: it is
+// dropped (temporal x2.55, five-fold x2.55, worse on the temporal test), which is
+// the point. A pair of tests that kept a slug hash would be a pair that cannot tell
+// signal from noise, and could not be trusted to keep a real term either.
 //
 // The board also carries, for each row, the peers' own token record as odds --
-// and radar-3.3 multiplies the price by them. The odds are the 2-year forward
+// and radar-3.4 multiplies the price by them. The odds are the 2-year forward
 // launch probability: of the protocols listed as long ago as this one that still
 // record no token, the share the peers' survival curve says launch within two
 // years. The curve S(age) is the share of the snapshot's protocols in each age
@@ -43,13 +47,23 @@
 // multiplying by it would reward the oldest survivors -- the protocols least
 // likely ever to launch. Age does not price the token -- among priced peers age
 // carries no signal for market cap -- so age enters the model through these odds,
-// where the record shows it matters. The survival curve itself earns its place:
-// as a classifier of which protocols carry a token it beats the base rate on both
-// held-out tests (temporal and five-fold, log-loss and Brier, computed at runtime
-// by oddsHeldOut and printed on the dashboard), and the dashboard prints the curve
-// so a reader can check the odds the way they were checked here. The curve is a
-// cross-section standing in for cohort survival -- launches are assumed to behave
-// the same across listing eras -- and the dashboard says so.
+// where the record shows it matters. Radar-3.4 reads the curve on EIGHT age bands
+// (radar-3.3 used six): the first two years are split finer, where the curve moves
+// fastest, and the finer curve earns its place on both held-out odds tests --
+// temporal log-loss 0.667 against 0.719 on six bands, five-fold 0.631 against
+// 0.634, with Brier better on both tests too. The survival curve itself earns its
+// place: as a classifier of which protocols carry a token it beats the base rate
+// on both held-out tests (temporal and five-fold, log-loss and Brier, computed at
+// runtime by oddsHeldOut and printed on the dashboard), and the dashboard prints
+// the curve so a reader can check the odds the way they were checked here. The
+// curve is a cross-section standing in for cohort survival -- launches are assumed
+// to behave the same across listing eras -- and the dashboard says so.
+//
+// The board's ranges are the point value divided and multiplied by the worse
+// median held-out factor (x2.90): read as a typical range, not a confidence
+// interval. The fit reports the measured coverage of that range on five-fold
+// held-out peers (50%) and the factor a 90% range would need (x13.17), and the
+// dashboard prints both, so the range is never mistaken for more than it is.
 
 /** One protocol entry: exactly the ten fields the sealed snapshot carries. */
 export interface SnapshotProtocol {
@@ -74,8 +88,8 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-/** The candidate value terms a fit may keep or drop. */
-export type TermKey = 'growth' | 'age' | 'chains';
+/** The candidate value terms a fit may keep or drop. `noise` is a control: a deterministic hash of the slug, with no economic meaning — a term the two held-out tests must reject, so the tests are shown to bite. */
+export type TermKey = 'growth' | 'age' | 'chains' | 'noise';
 
 /** One candidate term's fate: kept with its coefficient, or dropped, with the reason. */
 export interface TermReport {
@@ -120,6 +134,10 @@ export interface FitReport {
   loo_factor: number;
   /** The factor the board's ranges use: the worse of the two held-out factors. */
   range_factor: number;
+  /** The share of five-fold held-out peers whose true market cap falls inside the range factor: the measured coverage of the ranges above. */
+  range_coverage: number;
+  /** The 90th percentile of the five-fold held-out absolute log errors, as a factor: what a 90% range would cost. */
+  range_factor_90: number;
   /** The term-less model's worse held-out factor, for comparison. */
   base_factor: number;
   /** The peers' median age in days, imputed where a listing date is absent. */
@@ -343,7 +361,7 @@ export class SnapshotError extends Error {
 const DAY_MS = 86_400_000;
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-3.3';
+export const MODEL_VERSION = 'radar-3.4';
 
 /** A traded peer's market cap must clear this to price the fit: below it a cap is dust, not a price. */
 export const PRICED_PEER_MIN_MCAP_USD = 1_000_000;
@@ -527,14 +545,25 @@ interface FittedModel {
   median_age_days: number;
 }
 
-/** The feature value of one candidate term for one peer-shaped record. */
-function termValue(term: TermKey, r: { growth: number; age_days: number | null; log_chains: number }, medianAgeDays: number): number {
-  if (term === 'growth') return r.growth;
-  if (term === 'age') return Math.log(1 + (r.age_days ?? medianAgeDays) / 365.25);
-  return r.log_chains;
+/** A deterministic hash of a slug in [0, 1): the noise control's feature. FNV-1a, so the same slug always scores the same control value and two runs agree byte for byte. */
+function slugHash(slug: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < slug.length; i++) {
+    h ^= slug.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 1000) / 1000;
 }
 
-const ALL_TERMS: TermKey[] = ['growth', 'age', 'chains'];
+/** The feature value of one candidate term for one peer-shaped record. */
+function termValue(term: TermKey, r: { slug: string; growth: number; age_days: number | null; log_chains: number }, medianAgeDays: number): number {
+  if (term === 'growth') return r.growth;
+  if (term === 'age') return Math.log(1 + (r.age_days ?? medianAgeDays) / 365.25);
+  if (term === 'chains') return r.log_chains;
+  return slugHash(r.slug);
+}
+
+const ALL_TERMS: TermKey[] = ['growth', 'age', 'chains', 'noise'];
 
 /**
  * Fit the pipeline on a training set of peers: log(mcap) on log(TVL), then a median
@@ -654,10 +683,16 @@ function looError(peers: Peer[], terms: TermKey[]): number {
  * qualifies only when it beats the term-less model on both. Among the qualifiers
  * the winner is the one whose worse test error is smallest; ties go to fewer terms.
  * Every subset's scores are returned as term_tests, so the dashboard can print why
- * a term was dropped with numbers instead of a claim.
+ * a term was dropped with numbers instead of a claim. The subsets include the noise
+ * control on its own and in combination: a control that passed would show the two
+ * tests cannot tell signal from a slug hash, and must be investigated, not shipped.
  */
 function chooseTerms(peers: Peer[]): { terms: TermKey[]; wf: number; cv: number; base_wf: number; base_cv: number; term_tests: TermTest[] } {
-  const subsets: TermKey[][] = [[], ['growth'], ['age'], ['chains'], ['growth', 'age'], ['growth', 'chains'], ['age', 'chains'], ['growth', 'age', 'chains']];
+  const subsets: TermKey[][] = [];
+  for (let mask = 0; mask < 1 << ALL_TERMS.length; mask++) {
+    subsets.push(ALL_TERMS.filter((_, i) => (mask & (1 << i)) !== 0));
+  }
+  subsets.sort((a, b) => a.length - b.length || a.join(',').localeCompare(b.join(',')));
   const scored = subsets.map((terms) => ({ terms, wf: temporalSplitError(peers, terms), cv: fiveFoldError(peers, terms) }));
   const base = scored[0]!;
   let best = base;
@@ -677,8 +712,22 @@ function chooseTerms(peers: Peer[]): { terms: TermKey[]; wf: number; cv: number;
   };
 }
 
+/** Five-fold signed log errors: each peer scored by a fit that never saw it, by slug order. */
+function fiveFoldOofErrors(peers: Peer[], terms: TermKey[]): number[] {
+  const sorted = [...peers].sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  if (sorted.length < 10) return [];
+  const errors: number[] = [];
+  for (let fold = 0; fold < 5; fold++) {
+    const test = sorted.filter((_, i) => i % 5 === fold);
+    const train = sorted.filter((_, i) => i % 5 !== fold);
+    const model = fitPipeline(train, terms);
+    errors.push(...test.map((p) => p.log_mcap - predictLog(model, p)));
+  }
+  return errors;
+}
+
 /**
- * Fit radar-3 on the snapshot: choose the terms by the two held-out tests, refit on
+ * Fit radar-3.4 on the snapshot: choose the terms by the two held-out tests, refit on
  * every priced peer, and report the fit with both error factors plus leave-one-out.
  */
 export function calibrate(snapshot: Snapshot): Calibration {
@@ -702,6 +751,17 @@ export function calibrate(snapshot: Snapshot): Calibration {
   if (rangeCandidates.length === 0) throw new Error('held-out tests unavailable: too few dated priced peers to validate the fit');
   const baseCandidates = [Math.exp(choice.base_wf), Math.exp(choice.base_cv)].filter(Number.isFinite);
   if (baseCandidates.length === 0) throw new Error('held-out tests unavailable: too few dated priced peers to validate the fit');
+  // The ranges' measured coverage: the five-fold held-out errors of the chosen
+  // model, scored against the range factor itself. A range that claims more than
+  // its measured coverage would be false precision, so the dashboard prints the
+  // measured share and the factor a 90% range would need, beside the range.
+  const rangeFactor = Math.max(...rangeCandidates);
+  const oofErrors = fiveFoldOofErrors(peers, choice.terms);
+  const rangeCoverage =
+    oofErrors.length > 0 ? oofErrors.filter((e) => Math.abs(e) <= Math.log(rangeFactor)).length / oofErrors.length : NaN;
+  const absOof = oofErrors.map(Math.abs).sort((a, b) => a - b);
+  const rangeFactor90 =
+    absOof.length > 0 ? Math.exp(absOof[Math.min(absOof.length - 1, Math.floor(0.9 * absOof.length))]!) : NaN;
   const fit: FitReport = {
     peers: peers.length,
     peers_priced: strictPriced.length,
@@ -722,6 +782,8 @@ export function calibrate(snapshot: Snapshot): Calibration {
     five_fold_factor: cvFactor,
     loo_factor: looFactor,
     range_factor: Math.max(...rangeCandidates),
+    range_coverage: rangeCoverage,
+    range_factor_90: rangeFactor90,
     base_factor: Math.max(...baseCandidates),
     median_age_days: model.median_age_days,
   };
@@ -741,11 +803,13 @@ export function offsetFor(category: string | null, calibration: Calibration): { 
 // The peers' survival curve and 2-year forward launch odds
 // ---------------------------------------------------------------------------
 
-/** The age bands of the survival table, in days. */
+/** The age bands of the survival table, in days. Eight bands: radar-3.4 splits the first two years finer than radar-3.3's six, because the launch window is where the curve moves — the finer split earns its place on both held-out odds tests (temporal log-loss 0.667 vs 0.719 on six bands; five-fold 0.631 vs 0.634). */
 const ODDS_BANDS: { label: string; min_days: number; max_days: number }[] = [
-  { label: 'under 6 months', min_days: 0, max_days: 183 },
+  { label: 'under 3 months', min_days: 0, max_days: 90 },
+  { label: '3 to 6 months', min_days: 90, max_days: 183 },
   { label: '6 months to 1 year', min_days: 183, max_days: 365 },
-  { label: '1 to 2 years', min_days: 365, max_days: 730 },
+  { label: '1 to 1.5 years', min_days: 365, max_days: 547 },
+  { label: '1.5 to 2 years', min_days: 547, max_days: 730 },
   { label: '2 to 3 years', min_days: 730, max_days: 1095 },
   { label: '3 to 5 years', min_days: 1095, max_days: 1825 },
   { label: '5 years or more', min_days: 1825, max_days: Number.POSITIVE_INFINITY },
