@@ -1579,6 +1579,16 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, v: FarmVerdic
   const capital = v.capital_usd;
   const hold = holdDaysFor(age);
   const gas = gasFor(chain);
+  // What each deposit step actually puts to work: a curator's first move deposits
+  // only half the position (@H) into one vault and the second move allocates the
+  // remaining half to a second vault, so each of those two steps costs half the
+  // capital — never the whole position twice (radar-3.6c: both panels caught
+  // "Deposit $75 ... Cost: $150 of capital" on Steakhouse). Every other kind's
+  // first move deposits the whole capital, and its second move only re-uses
+  // capital already deployed, so only its first step carries a capital cost.
+  const kind = catKind(p);
+  const half = Math.max(10, Math.round(capital / 2));
+  const firstDeposit = kind === 'cur' ? half : capital;
   const steps: FarmStep[] = [
     {
       text: `Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.`,
@@ -1587,12 +1597,15 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, v: FarmVerdic
     },
     {
       text: actionFor(p, capital, chain),
-      cost: `$${capital} of capital and about $${gas.usd} of gas on ${chain}`,
+      cost: `$${firstDeposit} of capital and about $${gas.usd} of gas on ${chain}`,
       time: '15 minutes to set up',
     },
     {
       text: secondActionFor(p, capital, chain),
-      cost: `about $${gas.usd} of gas on ${chain}`,
+      cost:
+        kind === 'cur'
+          ? `$${half} of capital and about $${gas.usd} of gas on ${chain}`
+          : `about $${gas.usd} of gas on ${chain}`,
       time: '10 minutes',
     },
   ];

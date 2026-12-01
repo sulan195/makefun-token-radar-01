@@ -127,6 +127,9 @@
   function gasFor(chain) {
     return chain === 'Ethereum' ? GAS.ethereum : MICRO.indexOf(chain) >= 0 ? GAS.micro : CHEAP.indexOf(chain) >= 0 ? GAS.cheap : GAS.other;
   }
+  // The cross-chain gas split "($A on <main> + $B on <cross>)", no comma before
+  // the paren (radar-3.6c); one source for the verdict step and the paragraph.
+  function gasSplit(v, chain) { return v.cross_chain ? ' ($' + (v.cost_usd - v.cross_gas_usd) + ' on ' + chain + ' + $' + v.cross_gas_usd + ' on ' + v.cross_chain + ')' : ''; }
   // Farmers: 10,000 at median TVL, sqrt-scaled, 1,000-50,000.
   function farmersFor(p) {
     var med=DATA.median_tvl_usd;
@@ -252,10 +255,16 @@
     var capital = v.capital_usd;
     var hold = holdDaysFor(p.age_days);
     var gas = gasFor(chain);
+    // A curator's first move deposits only half the position into one vault and
+    // the second move allocates the remaining half, so each step costs $half —
+    // never the whole position twice (radar-3.6c). Mirrors lib/model.ts.
+    var kind = catKind(p);
+    var half = Math.max(10, Math.round(capital / 2));
+    var firstDeposit = kind === 'cur' ? half : capital;
     var steps = [
       { text: 'Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.', cost: 'under $' + gas + ' of gas for the first transaction on ' + chain, time: '5 minutes' },
-      { text: actionFor(p, capital, chain), cost: '$' + capital + ' of capital and about $' + gas + ' of gas on ' + chain, time: '15 minutes to set up' },
-      { text: secondActionFor(p, capital, chain), cost: 'about $' + gas + ' of gas on ' + chain, time: '10 minutes' }
+      { text: actionFor(p, capital, chain), cost: '$' + firstDeposit + ' of capital and about $' + gas + ' of gas on ' + chain, time: '15 minutes to set up' },
+      { text: secondActionFor(p, capital, chain), cost: kind === 'cur' ? '$' + half + ' of capital and about $' + gas + ' of gas on ' + chain : 'about $' + gas + ' of gas on ' + chain, time: '10 minutes' }
     ];
     if ((p.chains || []).length >= 3) {
       var cross = crossChain(p, chain, gas, v.weeks);
@@ -265,7 +274,7 @@
       { text: 'Make one qualifying action each week on ' + chain + ', in the same kind as the plan\'s main move.', cost: 'about $' + gas + ' of gas a week on ' + chain, time: '10 minutes a week' },
       { text: 'Hold the position for at least ' + hold + ' days so the activity is counted in more than one snapshot.', cost: 'the $' + capital + ' stays in the position', time: hold + ' days' },
       { text: "Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes.", cost: 'no fee to check, and never pay to claim', time: '10 minutes' },
-      { text: 'Verdict ' + v.verdict + ': the plan costs about $' + v.cost_usd + ' of gas over ' + v.weeks + ' weeks and ' + v.hours + ' hours of work; under the printed scenario (1% of the implied value \u2014 the value if launched, weighted by the 2-year forward launch odds \u2014 to ' + v.farmers.toLocaleString('en-US') + ' farmers) one wallet\'s share is about $' + v.ev_per_wallet_usd + ', which is $' + v.net_per_hour + ' an hour after gas. Log the wallet, dates and every transaction either way.', cost: '$' + v.cost_usd + ' of gas in total', time: v.hours + ' hours in total' }
+      { text: 'Verdict ' + v.verdict + ': the plan costs about $' + v.cost_usd + ' of gas over ' + v.weeks + ' weeks' + gasSplit(v, chain) + ' and ' + v.hours + ' hours of work; under the printed scenario (1% of the implied value \u2014 the value if launched, weighted by the 2-year forward launch odds \u2014 to ' + v.farmers.toLocaleString('en-US') + ' farmers) one wallet\'s share is about $' + v.ev_per_wallet_usd + ', which is $' + v.net_per_hour + ' an hour after gas. Log the wallet, dates and every transaction either way.', cost: '$' + v.cost_usd + ' of gas in total', time: v.hours + ' hours in total' }
     );
     return steps.map(stepText);
   }
@@ -637,7 +646,7 @@
           el('h3', { text: 'Farm plan' }),
           el('div', { class: 'verdict verdict-' + v.verdict.toLowerCase() },
             el('b', { text: 'Verdict: ' + v.verdict }),
-            el('span', { text: ' ' + fmtPerHour(v.net_per_hour) + ' after gas under the scenario (1% of value-if-launched, weighted by odds, across ' + v.farmers.toLocaleString('en-US') + ' farmers). The plan runs on ' + farmChain(row) + ', the cheapest chain this protocol runs on, costs about $' + v.cost_usd + ' of gas over ' + v.weeks + ' weeks' + (v.cross_chain ? ', ($' + (v.cost_usd - v.cross_gas_usd) + ' on ' + farmChain(row) + ' + $' + v.cross_gas_usd + ' on ' + v.cross_chain + ')' : '') + ', and puts $' + v.capital_usd + ' of capital to work (the capital comes back; the gas does not).' + (v.breakeven_farmers > 0 ? ' It breaks even while the airdrop reaches at most ' + v.breakeven_farmers.toLocaleString('en-US') + ' farmers.' : ' It does not break even even for a single farmer under the printed scenario.') })
+            el('span', { text: ' ' + fmtPerHour(v.net_per_hour) + ' after gas under the scenario (1% of value-if-launched, weighted by odds, across ' + v.farmers.toLocaleString('en-US') + ' farmers). The plan runs on ' + farmChain(row) + ', the cheapest chain this protocol runs on, costs about $' + v.cost_usd + ' of gas over ' + v.weeks + ' weeks' + gasSplit(v, farmChain(row)) + ', and puts $' + v.capital_usd + ' of capital to work (the capital comes back; the gas does not).' + (v.breakeven_farmers > 0 ? ' It breaks even while the airdrop reaches at most ' + v.breakeven_farmers.toLocaleString('en-US') + ' farmers.' : ' It does not break even even for a single farmer under the printed scenario.') })
           ),
           el('ol', { class: 'steps' }, steps.map(function (s) {
             var at = s.indexOf(' Cost: ');
