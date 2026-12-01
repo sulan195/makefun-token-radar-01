@@ -5,8 +5,12 @@
 // product of a token that already trades, by the implied value its token would carry
 // if the protocol's record stayed as it is. It does not predict whether or when a
 // token is issued: the implied value is this entry's own claim, never make.fun's.
+// A chain's own exchange is set aside on the same ground (its token is the chain's
+// own asset, which already trades) — except when the watchlist names it, as it
+// names Bittensor dTAO: the kit's gate covers every watchlist slug, so that row is
+// ranked and flagged on the row itself instead of dropped.
 //
-// radar-3.4 fits every term of the value model on the snapshot's own PRICED peers --
+// radar-3.5 fits every term of the value model on the snapshot's own PRICED peers --
 // the protocols in the snapshot whose token already trades at a market cap of at
 // least $1,000,000 -- and keeps a term only when it earns its place twice: once on
 // a temporal split (fit on the older half of the peers by listing date, scored on
@@ -36,7 +40,7 @@
 // signal from noise, and could not be trusted to keep a real term either.
 //
 // The board also carries, for each row, the peers' own token record as odds --
-// and radar-3.4 multiplies the price by them. The odds are the 2-year forward
+// and radar-3.5 multiplies the price by them. The odds are the 2-year forward
 // launch probability: of the protocols listed as long ago as this one that still
 // record no token, the share the peers' survival curve says launch within two
 // years. The curve S(age) is the share of the snapshot's protocols in each age
@@ -47,7 +51,7 @@
 // multiplying by it would reward the oldest survivors -- the protocols least
 // likely ever to launch. Age does not price the token -- among priced peers age
 // carries no signal for market cap -- so age enters the model through these odds,
-// where the record shows it matters. Radar-3.4 reads the curve on EIGHT age bands
+// where the record shows it matters. Radar-3.5 reads the curve on EIGHT age bands
 // (radar-3.3 used six): the first two years are split finer, where the curve moves
 // fastest, and the finer curve earns its place on both held-out odds tests --
 // temporal log-loss 0.667 against 0.719 on six bands, five-fold 0.631 against
@@ -245,6 +249,8 @@ export interface BoardRow {
   model: {
     category_offset: number;
     category_comps: number;
+    /** The priced peers in this row's category, counted strictly (mcap at or above the $1M floor) — unlike category_comps, which is 0 whenever the offset was not applied (under 3 peers). */
+    category_priced_peers: number;
     growth_pct: number;
     fitted_log: number;
     value_if_token_usd: number;
@@ -253,6 +259,8 @@ export interface BoardRow {
     odds: number;
     age_days: number | null;
   };
+  /** True when the row is its chain's own built-in exchange (see nativeChainDexReason): ranked only because the watchlist names it, and the dashboard says so on the row. */
+  native_dex: boolean;
   farm_steps: string[];
 }
 
@@ -274,6 +282,8 @@ export interface RadarRow {
   odds: number;
   category_offset: number;
   category_comps: number;
+  category_priced_peers: number;
+  native_dex: boolean;
   growth_pct: number;
   farm_cost_usd: number;
   farm_hours: number;
@@ -364,7 +374,7 @@ export class SnapshotError extends Error {
 const DAY_MS = 86_400_000;
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-3.4';
+export const MODEL_VERSION = 'radar-3.5';
 
 /** A traded peer's market cap must clear this to price the fit: below it a cap is dust, not a price. */
 export const PRICED_PEER_MIN_MCAP_USD = 1_000_000;
@@ -421,12 +431,46 @@ export function hasTokenRecord(p: SnapshotProtocol): boolean {
   return !isPreToken(p);
 }
 
+/** A chain whose ledger (token) name differs from the chain's DefiLlama name. */
+const CHAIN_LEDGER_ALIASES: Record<string, string> = { Ripple: 'XRPL' };
+/** Words a chain's own exchange may add to the chain's name and nothing else. `dtao` is Bittensor's own subnet-token mechanism, not a separate protocol. */
+const NATIVE_EXCHANGE_WORDS = new Set(['dex', 'amm', 'exchange', 'swap', 'trade', 'trading', 'market', 'dtao']);
+
+/**
+ * Why a protocol IS its chain's own built-in exchange — or null when it is not.
+ * A Dexs on one chain whose name is the chain's (ledger) name plus only exchange
+ * words is the chain's own market, not a protocol still waiting on a launch of
+ * its own: XRPL DEX trades XRP, Stellar DEX and Stellar AMM trade XLM, Bittensor
+ * dTAO trades TAO (its subnet tokens). Its "token" is the chain's own asset, so
+ * ranking it as pre-token would present a chain's native market as a token that
+ * does not exist yet. The rule reads only the snapshot's own fields (category,
+ * chains, name) — no protocol name is special-cased beyond the chain it runs on.
+ */
+export function nativeChainDexReason(p: SnapshotProtocol): string | null {
+  if (p.category !== 'Dexs' || p.chains.length !== 1) return null;
+  const chain = p.chains[0]!;
+  const ledger = (CHAIN_LEDGER_ALIASES[chain] ?? chain).toLowerCase();
+  const name = p.name.toLowerCase();
+  if (!name.startsWith(ledger)) return null;
+  const rest = name
+    .slice(ledger.length)
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (rest.length === 0 || rest.every((w) => NATIVE_EXCHANGE_WORDS.has(w))) {
+    return `the ${chain} chain's own exchange: its token is the chain's own asset`;
+  }
+  return null;
+}
+
 /**
  * Why a pre-token protocol is NOT a protocol still waiting on a launch of its own,
  * under the house's own watchlist rule — or null when it is one. A wrapped, staked
  * or bridged product of a token that already trades is not a token that does not
  * exist yet: WBTC is Bitcoin on Ethereum, Binance staked ETH is ETH in Binance's
  * staking product, and neither is a protocol still waiting on a launch of its own.
+ * A chain's own exchange is set aside on the same ground: its token is the chain's
+ * own asset, which already trades.
  */
 export function exclusionReason(p: SnapshotProtocol): string | null {
   if (p.category !== null && PRODUCT_CATEGORIES.has(p.category)) return `category ${p.category}: a wrapped, staked or bridged product`;
@@ -435,6 +479,8 @@ export function exclusionReason(p: SnapshotProtocol): string | null {
   for (const prefix of EXCHANGE_PREFIXES) {
     if (p.name.startsWith(prefix)) return `name begins with ${prefix}`;
   }
+  const native = nativeChainDexReason(p);
+  if (native !== null) return native;
   return null;
 }
 
@@ -730,7 +776,7 @@ function fiveFoldOofErrors(peers: Peer[], terms: TermKey[]): number[] {
 }
 
 /**
- * Fit radar-3.4 on the snapshot: choose the terms by the two held-out tests, refit on
+ * Fit radar-3.5 on the snapshot: choose the terms by the two held-out tests, refit on
  * every priced peer, and report the fit with both error factors plus leave-one-out.
  */
 export function calibrate(snapshot: Snapshot): Calibration {
@@ -806,7 +852,7 @@ export function offsetFor(category: string | null, calibration: Calibration): { 
 // The peers' survival curve and 2-year forward launch odds
 // ---------------------------------------------------------------------------
 
-/** The age bands of the survival table, in days. Eight bands: radar-3.4 splits the first two years finer than radar-3.3's six, because the launch window is where the curve moves — the finer split earns its place on both held-out odds tests (temporal log-loss 0.667 vs 0.719 on six bands; five-fold 0.631 vs 0.634). */
+/** The age bands of the survival table, in days. Eight bands: radar-3.5 splits the first two years finer than radar-3.3's six, because the launch window is where the curve moves — the finer split earns its place on both held-out odds tests (temporal log-loss 0.667 vs 0.719 on six bands; five-fold 0.631 vs 0.634). */
 const ODDS_BANDS: { label: string; min_days: number; max_days: number }[] = [
   { label: 'under 3 months', min_days: 0, max_days: 90 },
   { label: '3 to 6 months', min_days: 90, max_days: 183 },
@@ -1152,6 +1198,23 @@ export function impliedValue(
   };
 }
 
+/** Priced peers per category, counted strictly (mcap at or above the $1M floor): the count the detail view prints, unlike the pooled offset's comps, which is 0 whenever the offset was not applied. */
+/**
+ * Strict priced-peer counts per category (mcap >= $1M, no fallback): the
+ * number the detail view prints. Counted directly from the traded peers, not
+ * through pricedPeers(), whose fit-level fallback to all traded peers would
+ * let dust caps into a count that claims to be strict.
+ */
+export function pricedPeerCounts(snapshot: Snapshot): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const p of tradedPeers(snapshot)) {
+    if (p.mcap_usd < PRICED_PEER_MIN_MCAP_USD) continue;
+    const key = p.category;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
 /** The snapshot's protocol by slug. */
 function bySlug(protocols: SnapshotProtocol[]): Map<string, SnapshotProtocol> {
   return new Map(protocols.map((p) => [p.slug, p]));
@@ -1176,6 +1239,10 @@ export function buildBoard(snapshot: Snapshot, calibration: Calibration): BoardR
 
   const scored = [...chosen.values()].map((p) => ({ p, v: impliedValue(p, snapshot, calibration) }));
   scored.sort((a, b) => b.v.implied - a.v.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
+  // A watchlist slug is ranked even when it matches the native-exchange rule:
+  // the kit's gate covers every watchlist slug, so the row is flagged instead of
+  // dropped (see native_dex), while the same kind outside the watchlist is set aside.
+  const pricedCounts = pricedPeerCounts(snapshot);
   return scored.map((s, i) => ({
     rank: i + 1,
     slug: s.p.slug,
@@ -1194,6 +1261,7 @@ export function buildBoard(snapshot: Snapshot, calibration: Calibration): BoardR
     model: {
       category_offset: s.v.categoryOffset,
       category_comps: s.v.categoryComps,
+      category_priced_peers: pricedCounts.get(s.p.category ?? 'Other') ?? 0,
       growth_pct: s.v.growthPct,
       fitted_log: s.v.fittedLog,
       value_if_token_usd: s.v.value_if_token_usd,
@@ -1202,6 +1270,7 @@ export function buildBoard(snapshot: Snapshot, calibration: Calibration): BoardR
       odds: s.v.odds,
       age_days: s.v.age,
     },
+    native_dex: nativeChainDexReason(s.p) !== null,
     farm_steps: farmSteps(s.p, s.v.age, farmVerdict(s.p, s.v.value_if_token_usd, s.v.odds, s.v.age)).map(stepText),
   }));
 }
@@ -1269,36 +1338,71 @@ function holdDaysFor(age: number | null): number {
   return 30;
 }
 
-/** The category's main action, in words a farmer can follow. */
-function actionFor(p: SnapshotProtocol, capital: number, chain: string): string {
+/** One category kind per protocol, shared by the plan's actions: a curator is never told to swap or vote, and a vault's second move is a second vault. `@C` = capital, `@H` = half of it, `@N` = name, `@X` = chain. */
+function catKind(p: SnapshotProtocol): string {
   const c = (p.category ?? '').toLowerCase();
-  const name = p.name;
-  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return `Supply $${capital} of USDC to ${name} on ${chain} and keep the position open.`;
-  if (c.includes('dex') || c.includes('yield') || c.includes('leveraged farm')) return `Provide $${capital} of liquidity to ${name}'s main pool on ${chain} and keep the position open.`;
-  if (c.includes('bridge')) return `Bridge $${capital} of USDC to ${chain} through ${name} and use the bridged funds in its app.`;
-  if (c.includes('staking') || c.includes('restak')) return `Stake $${capital} of the chain's staking asset through ${name} and keep the receipt.`;
-  if (c.includes('perpetual') || c.includes('derivative')) return `Deposit $${capital} of USDC as margin on ${name} and open one small hedge.`;
-  if (c.includes('prediction')) return `Fund $${capital} and place one market position on ${name}.`;
-  if (c.includes('curator') || c.includes('allocator')) return `Deposit $${capital} into a ${name} vault on ${chain} and keep the shares.`;
-  if (c.includes('stable')) return `Mint or deposit $${capital} of the stable asset through ${name} on ${chain}.`;
-  if (c.includes('rwa')) return `Mint $${capital} of the protocol's yield asset on ${chain} and hold it.`;
-  if (c.includes('insurance')) return `Buy $${capital} of cover from ${name} on ${chain} and keep the policy.`;
-  if (c.includes('payment') || c.includes('card')) return `Spend $${capital} through ${name} on ${chain} for a purchase you would make anyway.`;
-  if (c.includes('governance') || c.includes('incentive')) return `Lock $${capital} of voting power in ${name} on ${chain} and vote on one proposal.`;
-  return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
+  if (/dex|yield|leveraged farm/.test(c)) return 'dex';
+  if (/lend|cdp|collateral/.test(c)) return 'lend';
+  if (/bridge/.test(c)) return 'bridge';
+  if (/staking|restak/.test(c)) return 'stake';
+  if (/perpetual|derivative/.test(c)) return 'perp';
+  if (/prediction/.test(c)) return 'pred';
+  if (/curator|allocator/.test(c)) return 'cur';
+  if (/stable/.test(c)) return 'stable';
+  if (/rwa/.test(c)) return 'rwa';
+  if (/insurance/.test(c)) return 'insure';
+  if (/payment|card/.test(c)) return 'pay';
+  if (/governance|incentive/.test(c)) return 'gov';
+  return '';
 }
 
-/** A second, chain-specific action so the plan is not one move repeated. */
-function secondActionFor(p: SnapshotProtocol, capital: number, chain: string): string {
-  const c = (p.category ?? '').toLowerCase();
-  const name = p.name;
+function fillAct(template: string, p: SnapshotProtocol, capital: number, chain: string): string {
   const half = Math.max(10, Math.round(capital / 2));
-  if (c.includes('dex') || c.includes('yield') || c.includes('leveraged farm')) return `Swap $${half} between the pool's two assets on ${name} on ${chain} so the position is not a single deposit.`;
-  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return `Borrow $${half} against the supplied collateral on ${name} on ${chain}, then repay it within the week.`;
-  if (c.includes('bridge')) return `Bridge $${half} back through ${name} to the chain you started on, so the round trip is on record.`;
-  if (c.includes('perpetual') || c.includes('derivative')) return `Close the hedge on ${name} after a day and open a fresh one, so the account shows repeated use.`;
-  if (c.includes('staking') || c.includes('restak')) return `Restake the receipt token ${name} issues on ${chain} once, if the protocol offers it.`;
-  return `Use $${half} of the position in a second feature of ${name} on ${chain}, such as a swap or a vote.`;
+  return template.split('@C').join(`$${capital}`).split('@H').join(`$${half}`).split('@N').join(p.name).split('@X').join(chain);
+}
+
+/** The category's main action, in words a farmer can follow. */
+const ACT1: Record<string, string> = {
+  dex: "Provide @C of liquidity to @N's main pool on @X and keep the position open.",
+  lend: 'Supply @C of USDC to @N on @X and keep the position open.',
+  bridge: 'Bridge @C of USDC to @X through @N and use the bridged funds in its app.',
+  stake: "Stake @C of the chain's staking asset through @N and keep the receipt.",
+  perp: 'Deposit @C of USDC as margin on @N and open one small hedge.',
+  pred: 'Fund @C and place one market position on @N.',
+  cur: 'Deposit @C into a @N vault on @X and keep the shares.',
+  stable: 'Mint or deposit @C of the stable asset through @N on @X.',
+  rwa: "Mint @C of the protocol's yield asset on @X and hold it.",
+  insure: 'Buy @C of cover from @N on @X and keep the policy.',
+  pay: 'Spend @C through @N on @X for a purchase you would make anyway.',
+  gov: 'Lock @C of voting power in @N on @X and vote on one proposal.',
+};
+
+/** A second, chain-specific action so the plan is not one move repeated. */
+const ACT2: Record<string, string> = {
+  dex: "Swap @H between the pool's two assets on @N on @X so the position is not a single deposit.",
+  lend: 'Borrow @H against the supplied collateral on @N on @X, then repay it within the week.',
+  bridge: 'Bridge @H back through @N to the chain you started on, so the round trip is on record.',
+  stake: 'Restake the receipt token @N issues on @X once, if the protocol offers it.',
+  perp: 'Close the hedge on @N after a day and open a fresh one, so the account shows repeated use.',
+  pred: 'Settle one market position on @N and open a fresh one, so the account shows repeated use.',
+  cur: 'Allocate @H to a second @N vault on @X and keep the shares.',
+  stable: "Move @H of the stable asset into @N's savings feature on @X.",
+  rwa: 'Redeem @H of the yield asset and mint it again on @X, so the account shows repeated use.',
+  insure: 'Buy @H more cover from @N on @X for a second period.',
+  pay: 'Spend @H more through @N on @X for a second purchase you would make anyway.',
+  gov: 'Vote with @H of voting power on a second @N proposal on @X.',
+};
+
+function actionFor(p: SnapshotProtocol, capital: number, chain: string): string {
+  const template = ACT1[catKind(p)];
+  return template !== undefined ? fillAct(template, p, capital, chain) : `Deposit $${capital} of USDC into ${p.name} on ${chain} and keep the position open.`;
+}
+
+function secondActionFor(p: SnapshotProtocol, capital: number, chain: string): string {
+  const template = ACT2[catKind(p)];
+  return template !== undefined
+    ? fillAct(template, p, capital, chain)
+    : `Use $${Math.max(10, Math.round(capital / 2))} of the position in a second feature of ${p.name} on ${chain}.`;
 }
 
 /** The second chain a cross-chain step runs on: the first chain that is not the plan's cheapest. */
@@ -1307,12 +1411,27 @@ function secondChain(p: SnapshotProtocol, main: string): string | null {
   return p.chains.find((c) => c !== main) ?? p.chains[1]!;
 }
 
-/** A cross-chain step for a protocol that runs on three or more chains. */
-function multiChainStep(p: SnapshotProtocol, main: string): string | null {
+/**
+ * Whether the plan earns a cross-chain step, and on which chain: only when the
+ * second chain's action costs no more than all the rest of the plan's gas
+ * combined. A hop that costs more than the whole rest of the plan — one $14
+ * Ethereum action inside a $12 plan on Base — is not worth its "active on two
+ * chains" line, and the plan's claim to run on its cheapest chain would be false
+ * in the only way that matters: where the money goes.
+ */
+function crossChain(p: SnapshotProtocol, main: string, gasUsd: number, weeks: number): { chain: string; gas_usd: number } | null {
   const second = secondChain(p, main);
   if (second === null) return null;
-  const gas = gasFor(second);
-  return `Repeat one qualifying action on ${second}, where ${p.name} also runs, so the wallet is active on two of its ${p.chains.length} chains (about $${gas.usd} of gas there).`;
+  const crossGas = gasFor(second).usd;
+  if (crossGas > gasUsd * (3 + weeks)) return null;
+  return { chain: second, gas_usd: crossGas };
+}
+
+/** A cross-chain step for a protocol that runs on three or more chains. */
+function multiChainStep(p: SnapshotProtocol, main: string, gasUsd: number, weeks: number): string | null {
+  const cross = crossChain(p, main, gasUsd, weeks);
+  if (cross === null) return null;
+  return `Repeat one qualifying action on ${cross.chain}, where ${p.name} also runs, so the wallet is active on two of its ${p.chains.length} chains (about $${cross.gas_usd} of gas there).`;
 }
 
 /** A plan's arithmetic: its true cost (gas; the capital comes back), its hours, its verdict. */
@@ -1326,6 +1445,10 @@ export interface FarmVerdict {
   /** The most farmers the printed scenario can reach before the plan stops breaking even. */
   breakeven_farmers: number;
   verdict: 'Strong' | 'Fair' | 'Thin' | 'Skip';
+  /** The second chain the cross-chain step runs on, or null when the plan stays on its cheapest chain. */
+  cross_chain: string | null;
+  /** The gas of that one cross-chain action, or 0 when there is none. */
+  cross_gas_usd: number;
 }
 
 /**
@@ -1345,14 +1468,15 @@ export function farmVerdict(p: SnapshotProtocol, valueIfTokenUsd: number, odds: 
   const gas = gasFor(chain).usd;
   // The cost is the plan's own steps: three actions on the cheapest chain, one
   // action a week for the hold, and — for protocols on three or more chains — one
-  // action on a second chain, priced on that chain, not the cheapest.
-  const second = secondChain(p, chain);
-  const crossGas = second === null ? 0 : gasFor(second).usd;
+  // action on a second chain, priced on that chain, not the cheapest, and only
+  // when it does not cost more than the rest of the plan's gas combined.
+  const cross = crossChain(p, chain, gas, weeks);
+  const crossGas = cross === null ? 0 : cross.gas_usd;
   const cost = Math.round((gas * (3 + weeks) + crossGas) * 100) / 100;
   // The hours are the steps' own times: 5 + 15 + 10 minutes to start, 10 minutes
   // a week for the hold, 10 minutes for the cross-chain action when there is one,
   // 10 minutes to check the claim page. The hold's days are waiting, not work.
-  const minutes = 40 + 10 * weeks + (second === null ? 0 : 10);
+  const minutes = 40 + 10 * weeks + (cross === null ? 0 : 10);
   const hours = Math.round((minutes / 60) * 100) / 100;
   const ev = (odds * valueIfTokenUsd * FARM_SCENARIO.farmer_share) / FARM_SCENARIO.farmer_wallets;
   const net = (ev - cost) / hours;
@@ -1362,7 +1486,7 @@ export function farmVerdict(p: SnapshotProtocol, valueIfTokenUsd: number, odds: 
   const expectedPool = odds * valueIfTokenUsd * FARM_SCENARIO.farmer_share;
   const breakeven = cost > 0 && Number.isFinite(expectedPool) && expectedPool >= cost ? Math.floor(expectedPool / cost) : 0;
   const verdict = net >= 5 ? 'Strong' : net >= 1 ? 'Fair' : net > 0 ? 'Thin' : 'Skip';
-  return { capital_usd: capital, cost_usd: cost, hours, weeks, ev_per_wallet_usd: Math.round(ev * 100) / 100, net_per_hour: Math.round(net * 100) / 100, breakeven_farmers: breakeven, verdict };
+  return { capital_usd: capital, cost_usd: cost, hours, weeks, ev_per_wallet_usd: Math.round(ev * 100) / 100, net_per_hour: Math.round(net * 100) / 100, breakeven_farmers: breakeven, verdict, cross_chain: cross === null ? null : cross.chain, cross_gas_usd: crossGas };
 }
 
 /**
@@ -1393,14 +1517,13 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, v: FarmVerdic
       time: '10 minutes',
     },
   ];
-  const multi = multiChainStep(p, chain);
+  const multi = multiChainStep(p, chain, gas.usd, v.weeks);
   if (multi !== null) {
-    const second = secondChain(p, chain)!;
-    steps.push({ text: multi, cost: `about $${gasFor(second).usd} of gas`, time: '10 minutes' });
+    steps.push({ text: multi, cost: `about $${v.cross_gas_usd} of gas`, time: '10 minutes' });
   }
   steps.push(
     {
-      text: `Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote.`,
+      text: `Make one qualifying action each week on ${chain}, in the same kind as the plan's main move.`,
       cost: `about $${gas.usd} of gas a week on ${chain}`,
       time: '10 minutes a week',
     },
@@ -1447,17 +1570,19 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
 /**
  * What the market pays for each kind on the board: the live-token protocols of
  * that category, strongest first, with their market cap over TVL, and the
- * category's median multiple. A category with no live-token protocol in the
- * snapshot gets no entry -- the dashboard falls back to the field median in the
- * 'ALL' entry, so the detail view's comparables panel is never empty. Live here
- * means the same as in liveRows: a token record, not a CEX token, on a positive
- * market cap.
+ * category's median multiple. Only priced peers count (mcap at or above the $1M
+ * floor — the same population the fit is fitted on): a dust cap below $1M is not
+ * a price the market pays, so it must not stand beside the fit's own peers. A
+ * category with no priced protocol in the snapshot gets no entry -- the dashboard
+ * falls back to the field median in the 'ALL' entry, so the detail view's
+ * comparables panel is never empty. Live here means the same as in liveRows: a
+ * token record, not a CEX token, on a positive market cap.
  */
 export function categoryComps(snapshot: Snapshot, board: BoardRow[]): CategoryComp[] {
   const rankedCategories = new Set<string>();
   for (const r of board) rankedCategories.add(r.category ?? 'Other');
   const liveAll = snapshot.protocols
-    .filter((p) => !isPreToken(p) && p.category !== 'CEX' && p.mcap_usd !== null && p.mcap_usd > 0)
+    .filter((p) => !isPreToken(p) && p.category !== 'CEX' && p.mcap_usd !== null && p.mcap_usd >= PRICED_PEER_MIN_MCAP_USD)
     .sort((a, b) => (b.mcap_usd ?? 0) - (a.mcap_usd ?? 0) || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
   const byCategory = new Map<string, SnapshotProtocol[]>();
   for (const p of liveAll) {
@@ -1487,10 +1612,11 @@ export function categoryComps(snapshot: Snapshot, board: BoardRow[]): CategoryCo
   return out;
 }
 
-/** The pre-token protocols the board sets aside, strongest first, with their reason. */
-export function setAsideRows(snapshot: Snapshot): SetAsideRow[] {
+/** The pre-token protocols the board sets aside, strongest first, with their reason. A protocol the board ranks (the watchlist names it, so the gate covers it) is never set aside as well: the accounting counts every protocol exactly once. */
+export function setAsideRows(snapshot: Snapshot, board: BoardRow[] = []): SetAsideRow[] {
+  const ranked = new Set(board.map((r) => r.slug));
   return snapshot.protocols
-    .filter((p) => isPreToken(p) && exclusionReason(p) !== null)
+    .filter((p) => isPreToken(p) && exclusionReason(p) !== null && !ranked.has(p.slug) && !snapshot.watchlist.includes(p.slug))
     .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1))
     .map((p) => ({
       slug: p.slug,
@@ -1534,6 +1660,8 @@ export function radarRow(row: BoardRow, watchlist: Set<string>): RadarRow {
     odds: row.model.odds,
     category_offset: row.model.category_offset,
     category_comps: row.model.category_comps,
+    category_priced_peers: row.model.category_priced_peers,
+    native_dex: row.native_dex,
     growth_pct: row.model.growth_pct,
     farm_cost_usd: v.cost_usd,
     farm_hours: v.hours,
@@ -1549,7 +1677,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const calibration = calibrate(snapshot);
   const board = buildBoard(snapshot, calibration);
   const live = liveRows(snapshot);
-  const setAside = setAsideRows(snapshot);
+  const setAside = setAsideRows(snapshot, board);
   const watchlist = new Set(snapshot.watchlist);
   const early = board.filter((r) => !watchlist.has(r.slug)).length;
   const totalImplied = board.reduce((n, r) => n + r.implied_value_usd, 0);
