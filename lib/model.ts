@@ -60,10 +60,13 @@
 // to behave the same across listing eras -- and the dashboard says so.
 //
 // The board's ranges are the point value divided and multiplied by the worse
-// median held-out factor (x2.90): read as a typical range, not a confidence
-// interval. The fit reports the measured coverage of that range on five-fold
-// held-out peers (50%) and the factor a 90% range would need (x13.17), and the
-// dashboard prints both, so the range is never mistaken for more than it is.
+// median held-out factor (x2.90): read as a typical range for the price itself,
+// not a confidence interval. The fit reports the measured coverage of the price's
+// own range on five-fold held-out peers (50%) and the factor a 90% price range
+// would need (x13.17), and the dashboard prints both, so the range is never
+// mistaken for more than it is. (The displayed ranges apply the same factor to
+// the odds-multiplied implied value; the 50% was measured on the price fit, and
+// the dashboard says so.)
 
 /** One protocol entry: exactly the ten fields the sealed snapshot carries. */
 export interface SnapshotProtocol {
@@ -134,7 +137,7 @@ export interface FitReport {
   loo_factor: number;
   /** The factor the board's ranges use: the worse of the two held-out factors. */
   range_factor: number;
-  /** The share of five-fold held-out peers whose true market cap falls inside the range factor: the measured coverage of the ranges above. */
+  /** The share of five-fold held-out peers whose true market cap falls inside the price's own range factor: the measured coverage of the price fit's ranges. The board applies the same factor to the odds-multiplied implied value, so this share describes the price fit, not the displayed ranges. */
   range_coverage: number;
   /** The 90th percentile of the five-fold held-out absolute log errors, as a factor: what a 90% range would cost. */
   range_factor_90: number;
