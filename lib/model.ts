@@ -1351,6 +1351,20 @@ const CHEAP_CLASS = new Set([
  */
 const MICRO_CLASS = new Set(['Solana', 'Sui', 'Aptos', 'Near', 'Hyperliquid L1']);
 
+/**
+ * Chains one EVM wallet can actually span: Ethereum plus the cheap EVM chains.
+ * Starknet sits in the cheap gas class but runs Cairo, not the EVM, so it is
+ * out; every chain outside this set — the sub-cent chains, and the $5 `other`
+ * class, whose VM is unproven — counts as non-EVM. A cross-chain step is
+ * skipped rather than claimed on a wallet that cannot span the two VMs
+ * (radar-3.6b: Neon + AI Studio both flagged a Solana→Base "one wallet"
+ * step as unexecutable — Ed25519 vs secp256k1, no bridge, no Base funds).
+ */
+const EVM_CHAINS = new Set([...CHEAP_CLASS, 'Ethereum'].filter((c) => c !== 'Starknet'));
+function isEvmChain(chain: string): boolean {
+  return EVM_CHAINS.has(chain);
+}
+
 /** The gas class of a chain name, and its per-action price under the stated table. */
 export function gasFor(chain: string): { cls: keyof typeof GAS_BY_CLASS; usd: number } {
   if (ETHEREUM_CLASS.has(chain)) return { cls: 'ethereum', usd: GAS_BY_CLASS.ethereum };
@@ -1424,7 +1438,7 @@ const ACT1: Record<string, string> = {
   stake: "Stake @C of the chain's staking asset through @N and keep the receipt.",
   perp: 'Deposit @C of USDC as margin on @N and open one small hedge.',
   pred: 'Fund @C and place one market position on @N.',
-  cur: 'Deposit @C into a @N vault on @X and keep the shares.',
+  cur: 'Deposit @H into a @N vault on @X and keep the shares.',
   stable: 'Mint or deposit @C of the stable asset through @N on @X.',
   rwa: "Mint @C of the protocol's yield asset on @X and hold it.",
   insure: 'Buy @C of cover from @N on @X and keep the policy.',
@@ -1440,7 +1454,7 @@ const ACT2: Record<string, string> = {
   stake: 'Restake the receipt token @N issues on @X once, if the protocol offers it.',
   perp: 'Close the hedge on @N after a day and open a fresh one, so the account shows repeated use.',
   pred: 'Settle one market position on @N and open a fresh one, so the account shows repeated use.',
-  cur: 'Allocate @H to a second @N vault on @X and keep the shares.',
+  cur: 'Allocate the remaining @H to a second @N vault on @X and keep the shares.',
   stable: "Move @H of the stable asset into @N's savings feature on @X.",
   rwa: 'Redeem @H of the yield asset and mint it again on @X, so the account shows repeated use.',
   insure: 'Buy @H more cover from @N on @X for a second period.',
@@ -1460,21 +1474,24 @@ function secondActionFor(p: SnapshotProtocol, capital: number, chain: string): s
     : `Use $${Math.max(10, Math.round(capital / 2))} of the position in a second feature of ${p.name} on ${chain}.`;
 }
 
-/** The second chain a cross-chain step runs on: the first chain that is not the plan's cheapest. */
+/** The second chain a cross-chain step runs on: the first EVM chain that is not the plan's cheapest. A non-EVM chain is never the second chain — one wallet cannot span VMs. */
 function secondChain(p: SnapshotProtocol, main: string): string | null {
   if (p.chains.length < 3) return null;
-  return p.chains.find((c) => c !== main) ?? p.chains[1]!;
+  return p.chains.find((c) => c !== main && isEvmChain(c)) ?? null;
 }
 
 /**
  * Whether the plan earns a cross-chain step, and on which chain: only when the
- * second chain's action costs no more than all the rest of the plan's gas
+ * plan's cheapest chain is itself EVM (a non-EVM cheapest chain earns no second
+ * chain at all — the step is skipped, not faked), the second chain is EVM, and
+ * the second chain's action costs no more than all the rest of the plan's gas
  * combined. A hop that costs more than the whole rest of the plan — one $14
  * Ethereum action inside a $12 plan on Base — is not worth its "active on two
  * chains" line, and the plan's claim to run on its cheapest chain would be false
  * in the only way that matters: where the money goes.
  */
 function crossChain(p: SnapshotProtocol, main: string, gasUsd: number, weeks: number): { chain: string; gas_usd: number } | null {
+  if (!isEvmChain(main)) return null;
   const second = secondChain(p, main);
   if (second === null) return null;
   const crossGas = gasFor(second).usd;
@@ -1528,8 +1545,9 @@ export function farmVerdict(p: SnapshotProtocol, valueIfTokenUsd: number, odds: 
   const gas = gasFor(chain).usd;
   // The cost is the plan's own steps: three actions on the cheapest chain, one
   // action a week for the hold, and — for protocols on three or more chains — one
-  // action on a second chain, priced on that chain, not the cheapest, and only
-  // when it does not cost more than the rest of the plan's gas combined.
+  // action on a second EVM chain, priced on that chain, not the cheapest, and only
+  // when it does not cost more than the rest of the plan's gas combined and the
+  // cheapest chain is itself EVM (a non-EVM cheapest chain earns no second chain).
   const cross = crossChain(p, chain, gas, weeks);
   const crossGas = cross === null ? 0 : cross.gas_usd;
   const cost = Math.round((gas * (3 + weeks) + crossGas) * 100) / 100;
@@ -1600,7 +1618,11 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, v: FarmVerdic
     },
     {
       text:
-        `Verdict ${v.verdict}: the plan costs about $${v.cost_usd} of gas over ${v.weeks} weeks and ${v.hours} hours of work; ` +
+        `Verdict ${v.verdict}: the plan costs about $${v.cost_usd} of gas over ${v.weeks} weeks` +
+        (v.cross_chain === null
+          ? ''
+          : ` ($${Math.round(gas.usd * (3 + v.weeks) * 100) / 100} on ${chain} + $${v.cross_gas_usd} on ${v.cross_chain})`) +
+        ` and ${v.hours} hours of work; ` +
         `under the printed scenario (1% of the implied value — the value if launched, weighted by the 2-year forward launch odds — to ${v.farmers.toLocaleString('en-US')} farmers) one wallet's share is about $${v.ev_per_wallet_usd}, ` +
         `which is $${v.net_per_hour} an hour after gas. Log the wallet, dates and every transaction either way.`,
       cost: `$${v.cost_usd} of gas in total`,

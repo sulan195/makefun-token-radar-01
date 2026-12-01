@@ -1,4 +1,4 @@
-// Token Radar's dashboard. Reads window.RADAR. No network: every byte shown is in data.js.
+// Dashboard. Reads window.RADAR; no network.
 (function () {
   'use strict';
 
@@ -94,7 +94,7 @@
   function termFeature(term, row) {
     if (term === 'growth') return Math.log(1 + Math.min(150, Math.max(-50, row.change_7d === null || row.change_7d === undefined ? 0 : row.change_7d)) / 100);
     if (term === 'age') {
-      // Missing listing dates use the fit's median age here; the odds side uses the odds table's median (bandForAge).
+      // Missing dates use the fit's median age.
       var age = row.age_days === null || row.age_days === undefined ? DATA.fit.median_age_days : row.age_days;
       return Math.log(1 + age / 365.25);
     }
@@ -112,7 +112,7 @@
     return state.oddsOn ? Math.min(1e14, Math.max(1, Math.round(v * row.odds))) : v;
   }
   function bandForAge(days) {
-    // Null ages use the odds table's median age.
+    // Null ages: odds median.
     var age = days === null || days === undefined ? DATA.odds.median_age_days : Math.max(0, days);
     var bands = DATA.odds.bands;
     for (var i = bands.length - 1; i >= 0; i--) {
@@ -127,7 +127,7 @@
   function gasFor(chain) {
     return chain === 'Ethereum' ? GAS.ethereum : MICRO.indexOf(chain) >= 0 ? GAS.micro : CHEAP.indexOf(chain) >= 0 ? GAS.cheap : GAS.other;
   }
-  // Farmers for one row: 10,000 at median TVL, sqrt-scaled by row TVL, clamped 1,000-50,000.
+  // Farmers: 10,000 at median TVL, sqrt-scaled, 1,000-50,000.
   function farmersFor(p) {
     var med=DATA.median_tvl_usd;
     if (!(med > 0) || !isFinite(med)) return DATA.scenario.farmer_wallets;
@@ -154,7 +154,7 @@
     var weeks = Math.max(1, Math.ceil(hold / 7));
     var chain = farmChain(p);
     var gas = gasFor(chain);
-    // Three actions on the cheapest chain, one a week, plus a cross-chain hop when it earns its place.
+    // Gas: 3 actions + 1/week + EVM cross hop when earned.
     var cross = crossChain(p, chain, gas, weeks);
     var crossGas = cross === null ? 0 : cross.gas_usd;
     var cost = round2(gas * (3 + weeks) + crossGas);
@@ -174,7 +174,7 @@
       cross_chain: cross === null ? null : cross.chain, cross_gas_usd: crossGas
     };
   }
-  // One kind per category (@C capital, @H half, @N name, @X chain).
+  // Per-category action kind (@C capital, @H half).
   function catKind(p) {
     var c = (p.category || '').toLowerCase();
     if (/dex|yield|leveraged farm/.test(c)) return 'dex';
@@ -202,7 +202,7 @@
     stake: "Stake @C of the chain's staking asset through @N and keep the receipt.",
     perp: 'Deposit @C of USDC as margin on @N and open one small hedge.',
     pred: 'Fund @C and place one market position on @N.',
-    cur: 'Deposit @C into a @N vault on @X and keep the shares.',
+    cur: 'Deposit @H into a @N vault on @X and keep the shares.',
     stable: 'Mint or deposit @C of the stable asset through @N on @X.',
     rwa: "Mint @C of the protocol's yield asset on @X and hold it.",
     insure: 'Buy @C of cover from @N on @X and keep the policy.',
@@ -216,7 +216,7 @@
     stake: 'Restake the receipt token @N issues on @X once, if the protocol offers it.',
     perp: 'Close the hedge on @N after a day and open a fresh one, so the account shows repeated use.',
     pred: 'Settle one market position on @N and open a fresh one, so the account shows repeated use.',
-    cur: 'Allocate @H to a second @N vault on @X and keep the shares.',
+    cur: 'Allocate the remaining @H to a second @N vault on @X and keep the shares.',
     stable: "Move @H of the stable asset into @N's savings feature on @X.",
     rwa: 'Redeem @H of the yield asset and mint it again on @X, so the account shows repeated use.',
     insure: 'Buy @H more cover from @N on @X for a second period.',
@@ -231,11 +231,11 @@
     var t = ACT2[catKind(p)];
     return t ? fillAct(t, p, capital, chain) : 'Use $' + Math.max(10, Math.round(capital / 2)) + ' of the position in a second feature of ' + p.name + ' on ' + chain + '.';
   }
+  function evm(c) { return c === 'Ethereum' || (CHEAP.indexOf(c) >= 0 && c !== 'Starknet'); }
   function crossChain(p, main, gasUsd, weeks) {
-    if ((p.chains || []).length < 3) return null;
-    var f = p.chains.filter(function (c) { return c !== main; });
-    var second = f[0] === undefined ? p.chains[1] : f[0];
-    if (second === null) return null;
+    if ((p.chains || []).length < 3 || !evm(main)) return null;
+    var second = (p.chains || []).find(function (c) { return c !== main && evm(c); });
+    if (second === undefined) return null;
     var crossGas = gasFor(second);
     if (crossGas > gasUsd * (3 + weeks)) return null;
     return { chain: second, gas_usd: crossGas };
@@ -271,7 +271,7 @@
   }
 
   function readHash() {
-    // The hash is the view; reset first.
+    // Hash is the view; reset first.
     state.q = ''; state.category = 'all'; state.chain = 'all'; state.watch = false; state.tab = 'pre-token'; state.sort = 'implied'; state.dir = -1; state.selected = null;
     var hash = window.location.hash.replace(/^#/, '');
     if (!hash) return;
@@ -361,8 +361,8 @@
     var totShown = shown ? shown.reduce(function (s, x) { return s + x.implied; }, 0) : DATA.total_implied_usd;
     var oddsShown = (shown ? shown.map(function (x) { return x.r.odds; }) : DATA.rows.map(function (r) { return r.odds; })).sort(function (a, b) { return a - b; });
     var medOdds = oddsShown.length === 0 ? 0 : (oddsShown.length % 2 === 1 ? oddsShown[(oddsShown.length - 1) / 2] : (oddsShown[oddsShown.length / 2 - 1] + oddsShown[oddsShown.length / 2]) / 2);
-    var strongCount = 0;
-    (shown ? shown.map(function (x) { return x.r; }) : DATA.rows).forEach(function (r) { if (r.verdict === 'Strong') strongCount++; });
+    var vc = { Strong: 0, Fair: 0, Thin: 0 };
+    (shown ? shown.map(function (x) { return x.r; }) : DATA.rows).forEach(function (r) { if (r.verdict in vc) vc[r.verdict]++; });
     var ot = DATA.odds && DATA.odds.odds_tests;
     return el('section', { class: 'lede' },
       el('div', null,
@@ -375,7 +375,7 @@
         el('div', { class: 'fact' }, el('span', { text: 'Held-out accuracy' }), el('b', { text: '\u00d7' + fmt2(fit.range_factor) }), el('small', { text: 'median error on peers the fit never saw (temporal split \u00d7' + fmt2(fit.walk_forward_factor) + ', five-fold \u00d7' + fmt2(fit.five_fold_factor) + (fit.loo_factor ? ', leave-one-out \u00d7' + fmt2(fit.loo_factor) : '') + ')' })),
         el('div', { class: 'fact' }, el('span', { text: 'Total implied value' }), el('b', { text: fmtUsd(totShown) }), el('small', { text: filtering ? 'sum of the ' + nShown + ' rows shown' : 'sum of all ' + DATA.board_size + ' rows' })),
         el('div', { class: 'fact' }, el('span', { text: 'Median 2y launch odds' }), el('b', { text: Math.round(medOdds * 100) + '%' }), el('small', { text: filtering ? 'forward odds across the ' + nShown + ' rows shown' : 'forward odds across the board' })),
-        el('div', { class: 'fact' }, el('span', { text: 'Strong farm verdicts' }), el('b', { text: String(strongCount) }), el('small', { text: filtering ? 'rows farming at $5 or more after gas, among the ' + nShown + ' rows shown' : 'rows farming at $5 or more after gas' }))
+        el('div', { class: 'fact' }, el('span', { text: 'Strong farm verdicts' }), el('b', { text: String(vc.Strong) }), el('small', { text: filtering ? '$5+/h after gas · ' + vc.Fair + ' fair · ' + vc.Thin + ' thin, of ' + nShown + ' shown' : '$5+/h after gas · ' + vc.Fair + ' fair · ' + vc.Thin + ' thin' }))
       ),
       el('div', { class: 'strip' },
         el('span', { text: 'Integrity' }),
@@ -637,7 +637,7 @@
           el('h3', { text: 'Farm plan' }),
           el('div', { class: 'verdict verdict-' + v.verdict.toLowerCase() },
             el('b', { text: 'Verdict: ' + v.verdict }),
-            el('span', { text: ' ' + fmtPerHour(v.net_per_hour) + ' after gas under the scenario (1% of value-if-launched, weighted by odds, across ' + v.farmers.toLocaleString('en-US') + ' farmers). The plan runs on ' + farmChain(row) + ', the cheapest chain this protocol runs on, costs about $' + v.cost_usd + ' of gas over ' + v.weeks + ' weeks' + (v.cross_chain ? ', plus one $' + v.cross_gas_usd + ' action on ' + v.cross_chain : '') + ', and puts $' + v.capital_usd + ' of capital to work (the capital comes back; the gas does not).' + (v.breakeven_farmers > 0 ? ' It breaks even while the airdrop reaches at most ' + v.breakeven_farmers.toLocaleString('en-US') + ' farmers.' : ' It does not break even even for a single farmer under the printed scenario.') })
+            el('span', { text: ' ' + fmtPerHour(v.net_per_hour) + ' after gas under the scenario (1% of value-if-launched, weighted by odds, across ' + v.farmers.toLocaleString('en-US') + ' farmers). The plan runs on ' + farmChain(row) + ', the cheapest chain this protocol runs on, costs about $' + v.cost_usd + ' of gas over ' + v.weeks + ' weeks' + (v.cross_chain ? ', ($' + (v.cost_usd - v.cross_gas_usd) + ' on ' + farmChain(row) + ' + $' + v.cross_gas_usd + ' on ' + v.cross_chain + ')' : '') + ', and puts $' + v.capital_usd + ' of capital to work (the capital comes back; the gas does not).' + (v.breakeven_farmers > 0 ? ' It breaks even while the airdrop reaches at most ' + v.breakeven_farmers.toLocaleString('en-US') + ' farmers.' : ' It does not break even even for a single farmer under the printed scenario.') })
           ),
           el('ol', { class: 'steps' }, steps.map(function (s) {
             var at = s.indexOf(' Cost: ');
@@ -737,7 +737,7 @@
   }
 
   function render() {
-    // Re-render rebuilds every control; keep focus.
+    // Re-render rebuilds controls; keep focus.
     var ae = document.activeElement, fid = ae && ae.id, ss = ae && typeof ae.selectionStart === 'number' ? ae.selectionStart : null, se = ae && typeof ae.selectionEnd === 'number' ? ae.selectionEnd : null;
     app.textContent = '';
     var shell = el('div', { class: 'shell' });
