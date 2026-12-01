@@ -10,7 +10,7 @@
 // names Bittensor dTAO: the kit's gate covers every watchlist slug, so that row is
 // ranked and flagged on the row itself instead of dropped.
 //
-// radar-3.5 fits every term of the value model on the snapshot's own PRICED peers --
+// radar-3.6 fits every term of the value model on the snapshot's own PRICED peers --
 // the protocols in the snapshot whose token already trades at a market cap of at
 // least $1,000,000 -- and keeps a term only when it earns its place twice: once on
 // a temporal split (fit on the older half of the peers by listing date, scored on
@@ -27,7 +27,13 @@
 // the model the way it was checked here. On the priced peers no candidate term
 // survives both tests -- growth at full weight worsens the temporal test to x2.84
 // from x2.50, age at full weight to x3.12 -- so the price is the fitted line
-// (intercept 9.29, TVL slope 0.42) and the pooled category offsets alone. No
+// (intercept 9.29, TVL slope 0.42) and the pooled category offsets alone. Radar-3.6
+// re-challenged the price with ten more terms, fifteen combinations, floor
+// sensitivity and pooled per-category slopes (see radar-36-design.md): the only
+// pooled pass, growth x TVL plus a TVL square, lost one temporal direction and one
+// five-fold fold, and the noise control matched its gains — selection noise, not
+// signal — so the price is unchanged from radar-3.5 and the gap to the best
+// published peer fit stands as measured. No
 // protocol name is ever special-cased: the same fitted function scores every row.
 // The term stage of the fit carries its own intercept, so a kept term's coefficient
 // is its partial effect and never has to absorb the level the base line and the
@@ -223,12 +229,40 @@ export interface FarmStep {
 export const FARM_SCENARIO = {
   /** Share of the implied value assumed to reach farmers, as a fraction. */
   farmer_share: 0.01,
-  /** Equal farmers the share is assumed to be split across. */
+  /** Equal farmers the share is assumed to be split across at the board's median
+   * TVL: the reference count the TVL-scaled rule below is centred on. */
   farmer_wallets: 10_000,
+  /** Fewest farmers any row's pool is split across. */
+  farmer_min: 1_000,
+  /** Most farmers any row's pool is split across. */
+  farmer_max: 50_000,
 };
 
+/**
+ * The farmers one row's pool is split across: 10,000 at the board's median TVL,
+ * scaled by the square root of the row's TVL over that median, clamped to
+ * [1,000, 50,000]. A small protocol's pool reaches fewer wallets than a giant's
+ * — the flat 10,000-for-every-row split it replaces credited a $5M protocol's
+ * pool to as many farmers as a $2.8B one's, and charged a $1B protocol's pool
+ * to as few. The square root is the stated scenario's shape, not a fitted
+ * parameter: participation grows much slower than size, and the cap keeps the
+ * largest rows' counts inside the range real airdrops reach. A non-positive
+ * median (an empty board) falls back to the flat 10,000.
+ */
+export function farmersFor(tvlUsd: number, medianTvlUsd: number): number {
+  if (!(medianTvlUsd > 0) || !Number.isFinite(medianTvlUsd)) return FARM_SCENARIO.farmer_wallets;
+  const scaled = Math.round(FARM_SCENARIO.farmer_wallets * Math.sqrt(Math.max(1, tvlUsd) / medianTvlUsd));
+  return Math.min(FARM_SCENARIO.farmer_max, Math.max(FARM_SCENARIO.farmer_min, scaled));
+}
+
+/** The board's median TVL: the centre the TVL-scaled farmer rule is read off. */
+export function medianTvlUsd(rows: { tvl_usd: number }[]): number {
+  if (rows.length === 0) return 0;
+  return medianOf(rows.map((r) => r.tvl_usd));
+}
+
 /** Gas per on-chain action, by the class of the chain the action runs on. */
-export const GAS_BY_CLASS = { ethereum: 14, cheap: 1.5, other: 5 } as const;
+export const GAS_BY_CLASS = { ethereum: 14, cheap: 1.5, micro: 0.25, other: 5 } as const;
 
 /** One row of board.json: the ranked board's row. */
 export interface BoardRow {
@@ -289,6 +323,8 @@ export interface RadarRow {
   farm_hours: number;
   farm_net_per_hour: number;
   farm_breakeven_farmers: number;
+  /** The farmers this row's pool is split across (TVL-scaled; see farmersFor). */
+  farm_farmers: number;
   verdict: string;
   watchlist: boolean;
 }
@@ -352,6 +388,8 @@ export interface RadarData {
   live_size: number;
   set_aside_size: number;
   total_implied_usd: number;
+  /** The board's median TVL in dollars: the centre of the TVL-scaled farmer rule. */
+  median_tvl_usd: number;
   accounting: Accounting;
   fit: FitReport;
   calibration: CategoryOffset[];
@@ -374,7 +412,7 @@ export class SnapshotError extends Error {
 const DAY_MS = 86_400_000;
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-3.5';
+export const MODEL_VERSION = 'radar-3.6';
 
 /** A traded peer's market cap must clear this to price the fit: below it a cap is dust, not a price. */
 export const PRICED_PEER_MIN_MCAP_USD = 1_000_000;
@@ -776,7 +814,7 @@ function fiveFoldOofErrors(peers: Peer[], terms: TermKey[]): number[] {
 }
 
 /**
- * Fit radar-3.5 on the snapshot: choose the terms by the two held-out tests, refit on
+ * Fit radar-3.6 on the snapshot: choose the terms by the two held-out tests, refit on
  * every priced peer, and report the fit with both error factors plus leave-one-out.
  */
 export function calibrate(snapshot: Snapshot): Calibration {
@@ -1239,6 +1277,9 @@ export function buildBoard(snapshot: Snapshot, calibration: Calibration): BoardR
 
   const scored = [...chosen.values()].map((p) => ({ p, v: impliedValue(p, snapshot, calibration) }));
   scored.sort((a, b) => b.v.implied - a.v.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
+  // The farmer rule is centred on the board's own median TVL, so the median is
+  // read off the ranked rows before any verdict is computed.
+  const medianTvl = medianTvlUsd(scored.map((s) => s.p));
   // A watchlist slug is ranked even when it matches the native-exchange rule:
   // the kit's gate covers every watchlist slug, so the row is flagged instead of
   // dropped (see native_dex), while the same kind outside the watchlist is set aside.
@@ -1271,7 +1312,7 @@ export function buildBoard(snapshot: Snapshot, calibration: Calibration): BoardR
       age_days: s.v.age,
     },
     native_dex: nativeChainDexReason(s.p) !== null,
-    farm_steps: farmSteps(s.p, s.v.age, farmVerdict(s.p, s.v.value_if_token_usd, s.v.odds, s.v.age)).map(stepText),
+    farm_steps: farmSteps(s.p, s.v.age, farmVerdict(s.p, s.v.value_if_token_usd, s.v.odds, s.v.age, medianTvl)).map(stepText),
   }));
 }
 
@@ -1292,14 +1333,28 @@ function chainOf(p: SnapshotProtocol): string {
 const ETHEREUM_CLASS = new Set(['Ethereum']);
 /** Chains whose gas is priced at the cheap class's rate. */
 const CHEAP_CLASS = new Set([
-  'Base', 'Arbitrum', 'Optimism', 'Polygon', 'BSC', 'Binance', 'Avalanche', 'Solana', 'zkSync Era', 'Linea', 'Scroll',
+  'Base', 'Arbitrum', 'Optimism', 'Polygon', 'BSC', 'Binance', 'Avalanche', 'zkSync Era', 'Linea', 'Scroll',
   'Mantle', 'Blast', 'Mode', 'Ink', 'Unichain', 'Soneium', 'Taiko', 'BOB', 'Corn', 'Katana', 'Monad', 'Arc',
-  'Robinhood Chain', 'Fantom', 'Gnosis', 'Celo', 'Near', 'Sui', 'Aptos', 'Starknet', 'Manta', 'Fraxtal', 'World Chain',
+  'Robinhood Chain', 'Fantom', 'Gnosis', 'Celo', 'Starknet', 'Manta', 'Fraxtal', 'World Chain',
 ]);
+/**
+ * Chains whose gas is priced at the micro class's rate: sub-cent-fee chains, where
+ * one action costs cents, not dollars — Solana, Sui, Aptos and Near are non-EVM
+ * chains whose transactions settle for a fraction of a cent, and Hyperliquid L1
+ * prices its gas the same way. $0.25 an action is a conservative upper bound
+ * (5–250x the documented fee), not the fee itself, and it covers priority fees
+ * and multi-transaction actions. These four non-EVM names sat in the cheap class
+ * at $1.50 in radar-3.5, which charged a Solana swap the same as an Arbitrum one
+ * and left every Dexs row on Solana reading Skip; Hyperliquid L1 sat in `other`
+ * at $5. A chain not listed here stays at the conservative `other` rate — Tempo,
+ * RISE, Canton, Ronin and Proton are not claimed cheap without evidence.
+ */
+const MICRO_CLASS = new Set(['Solana', 'Sui', 'Aptos', 'Near', 'Hyperliquid L1']);
 
 /** The gas class of a chain name, and its per-action price under the stated table. */
 export function gasFor(chain: string): { cls: keyof typeof GAS_BY_CLASS; usd: number } {
   if (ETHEREUM_CLASS.has(chain)) return { cls: 'ethereum', usd: GAS_BY_CLASS.ethereum };
+  if (MICRO_CLASS.has(chain)) return { cls: 'micro', usd: GAS_BY_CLASS.micro };
   if (CHEAP_CLASS.has(chain)) return { cls: 'cheap', usd: GAS_BY_CLASS.cheap };
   return { cls: 'other', usd: GAS_BY_CLASS.other };
 }
@@ -1440,6 +1495,8 @@ export interface FarmVerdict {
   cost_usd: number;
   hours: number;
   weeks: number;
+  /** The farmers this row's pool is split across (TVL-scaled; see farmersFor). */
+  farmers: number;
   ev_per_wallet_usd: number;
   net_per_hour: number;
   /** The most farmers the printed scenario can reach before the plan stops breaking even. */
@@ -1455,12 +1512,15 @@ export interface FarmVerdict {
  * Cost and verdict for one protocol's plan, under the scenario the dashboard
  * prints: the plan's gas — each action priced on the chain it runs on — over the
  * hold, the hours its own steps state, and what one wallet's expected share is
- * worth per hour when FARM_SCENARIO's share of the implied value reaches
- * FARM_SCENARIO's wallets. The value passed in is the value if a token launches;
- * the odds weight it exactly once here, so the expected pool is the board's
- * implied value times the farmer share. A scenario, stated — not a promise.
+ * worth per hour when FARM_SCENARIO's share of the implied value reaches the
+ * row's own farmer count (farmersFor: 10,000 at the board's median TVL, scaled
+ * by the square root of the row's TVL, clamped to 1,000–50,000 — a small
+ * protocol's pool reaches fewer wallets than a giant's). The value passed in is
+ * the value if a token launches; the odds weight it exactly once here, so the
+ * expected pool is the board's implied value times the farmer share. A scenario,
+ * stated — not a promise.
  */
-export function farmVerdict(p: SnapshotProtocol, valueIfTokenUsd: number, odds: number, age: number | null): FarmVerdict {
+export function farmVerdict(p: SnapshotProtocol, valueIfTokenUsd: number, odds: number, age: number | null, medianTvlUsd = 0): FarmVerdict {
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
   const weeks = Math.max(1, Math.ceil(hold / 7));
@@ -1478,7 +1538,8 @@ export function farmVerdict(p: SnapshotProtocol, valueIfTokenUsd: number, odds: 
   // 10 minutes to check the claim page. The hold's days are waiting, not work.
   const minutes = 40 + 10 * weeks + (cross === null ? 0 : 10);
   const hours = Math.round((minutes / 60) * 100) / 100;
-  const ev = (odds * valueIfTokenUsd * FARM_SCENARIO.farmer_share) / FARM_SCENARIO.farmer_wallets;
+  const farmers = farmersFor(p.tvl_usd, medianTvlUsd);
+  const ev = (odds * valueIfTokenUsd * FARM_SCENARIO.farmer_share) / farmers;
   const net = (ev - cost) / hours;
   // Break-even: the most farmers the printed scenario can reach before the plan's
   // gas costs more than one wallet's expected share. Zero when the share does not
@@ -1486,7 +1547,7 @@ export function farmVerdict(p: SnapshotProtocol, valueIfTokenUsd: number, odds: 
   const expectedPool = odds * valueIfTokenUsd * FARM_SCENARIO.farmer_share;
   const breakeven = cost > 0 && Number.isFinite(expectedPool) && expectedPool >= cost ? Math.floor(expectedPool / cost) : 0;
   const verdict = net >= 5 ? 'Strong' : net >= 1 ? 'Fair' : net > 0 ? 'Thin' : 'Skip';
-  return { capital_usd: capital, cost_usd: cost, hours, weeks, ev_per_wallet_usd: Math.round(ev * 100) / 100, net_per_hour: Math.round(net * 100) / 100, breakeven_farmers: breakeven, verdict, cross_chain: cross === null ? null : cross.chain, cross_gas_usd: crossGas };
+  return { capital_usd: capital, cost_usd: cost, hours, weeks, farmers, ev_per_wallet_usd: Math.round(ev * 100) / 100, net_per_hour: Math.round(net * 100) / 100, breakeven_farmers: breakeven, verdict, cross_chain: cross === null ? null : cross.chain, cross_gas_usd: crossGas };
 }
 
 /**
@@ -1540,8 +1601,8 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, v: FarmVerdic
     {
       text:
         `Verdict ${v.verdict}: the plan costs about $${v.cost_usd} of gas over ${v.weeks} weeks and ${v.hours} hours of work; ` +
-        `under the printed scenario (1% of the implied value — the value if launched, weighted by the 2-year forward launch odds — to 10,000 farmers) one wallet's share is about $${v.ev_per_wallet_usd}, ` +
-        `which is $${v.net_per_hour} an hour after gas. Write the wallet, the dates and every transaction in a farm log either way.`,
+        `under the printed scenario (1% of the implied value — the value if launched, weighted by the 2-year forward launch odds — to ${v.farmers.toLocaleString('en-US')} farmers) one wallet's share is about $${v.ev_per_wallet_usd}, ` +
+        `which is $${v.net_per_hour} an hour after gas. Log the wallet, dates and every transaction either way.`,
       cost: `$${v.cost_usd} of gas in total`,
       time: `${v.hours} hours in total`,
     },
@@ -1629,7 +1690,7 @@ export function setAsideRows(snapshot: Snapshot, board: BoardRow[] = []): SetAsi
 }
 
 /** A board row's compact form for data.js, with everything the page renders. */
-export function radarRow(row: BoardRow, watchlist: Set<string>): RadarRow {
+export function radarRow(row: BoardRow, watchlist: Set<string>, medianTvlUsd = 0): RadarRow {
   const proto: SnapshotProtocol = {
     slug: row.slug,
     name: row.name,
@@ -1642,7 +1703,7 @@ export function radarRow(row: BoardRow, watchlist: Set<string>): RadarRow {
     gecko_id: row.gecko_id,
     symbol: row.symbol,
   };
-  const v = farmVerdict(proto, row.model.value_if_token_usd, row.model.odds, row.age_days);
+  const v = farmVerdict(proto, row.model.value_if_token_usd, row.model.odds, row.age_days, medianTvlUsd);
   return {
     rank: row.rank,
     slug: row.slug,
@@ -1667,6 +1728,7 @@ export function radarRow(row: BoardRow, watchlist: Set<string>): RadarRow {
     farm_hours: v.hours,
     farm_net_per_hour: v.net_per_hour,
     farm_breakeven_farmers: v.breakeven_farmers,
+    farm_farmers: v.farmers,
     verdict: v.verdict,
     watchlist: watchlist.has(row.slug),
   };
@@ -1681,6 +1743,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const watchlist = new Set(snapshot.watchlist);
   const early = board.filter((r) => !watchlist.has(r.slug)).length;
   const totalImplied = board.reduce((n, r) => n + r.implied_value_usd, 0);
+  const medianTvl = medianTvlUsd(board);
   const liveCount = snapshot.protocols.filter((p) => hasTokenRecord(p)).length;
   const radar: RadarData = {
     as_of: snapshot.as_of,
@@ -1693,6 +1756,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     live_size: live.length,
     set_aside_size: setAside.length,
     total_implied_usd: totalImplied,
+    median_tvl_usd: medianTvl,
     accounting: {
       total: snapshot.protocols.length,
       ranked: board.length,
@@ -1704,7 +1768,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     comps: categoryComps(snapshot, board),
     odds: calibration.odds,
     scenario: FARM_SCENARIO,
-    rows: board.map((r) => radarRow(r, watchlist)),
+    rows: board.map((r) => radarRow(r, watchlist, medianTvl)),
     live,
     set_aside: setAside,
   };
