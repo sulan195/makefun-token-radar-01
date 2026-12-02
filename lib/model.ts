@@ -33,7 +33,11 @@
 // pooled pass, growth x TVL plus a TVL square, lost one temporal direction and one
 // five-fold fold, and the noise control matched its gains — selection noise, not
 // signal — so the price is unchanged from radar-3.5 and the gap to the best
-// published peer fit stands as measured. No
+// published peer fit stands as measured. Radar-3.7 re-challenged it again with
+// six more terms (see radar-37-design.md and dev/exp37.mjs): the only noise-free pass, log-chains
+// plus its square, lost one temporal direction and two five-fold folds, and
+// every noise-carrying pass was carried by the slug hash itself — so the price
+// is unchanged again. No
 // protocol name is ever special-cased: the same fitted function scores every row.
 // The term stage of the fit carries its own intercept, so a kept term's coefficient
 // is its partial effect and never has to absorb the level the base line and the
@@ -412,7 +416,7 @@ export class SnapshotError extends Error {
 const DAY_MS = 86_400_000;
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-3.6';
+export const MODEL_VERSION = 'radar-3.7';
 
 /** A traded peer's market cap must clear this to price the fit: below it a cap is dust, not a price. */
 export const PRICED_PEER_MIN_MCAP_USD = 1_000_000;
@@ -814,7 +818,7 @@ function fiveFoldOofErrors(peers: Peer[], terms: TermKey[]): number[] {
 }
 
 /**
- * Fit radar-3.6 on the snapshot: choose the terms by the two held-out tests, refit on
+ * Fit radar-3.7 on the snapshot: choose the terms by the two held-out tests, refit on
  * every priced peer, and report the fit with both error factors plus leave-one-out.
  */
 export function calibrate(snapshot: Snapshot): Calibration {

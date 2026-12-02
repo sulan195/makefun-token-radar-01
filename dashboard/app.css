@@ -40,6 +40,8 @@ a { color: var(--amber-soft); }
 .pill b { color: var(--ink); font-weight: 650; }
 
 .lede { display: grid; grid-template-columns: 1.25fr 1fr; gap: 20px; align-items: end; padding: 14px 0 20px; }
+.dist { margin-top: 10px; }
+.dist svg { display: block; width: 100%; }
 .lede h1 { margin: 0 0 8px; font-size: 31px; line-height: 1.16; letter-spacing: -0.025em; }
 .lede h1 em { font-style: normal; color: var(--amber); }
 .lede p { margin: 0; color: var(--ink-soft); max-width: 56ch; }
