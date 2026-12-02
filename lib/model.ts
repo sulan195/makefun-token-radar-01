@@ -416,7 +416,7 @@ export class SnapshotError extends Error {
 const DAY_MS = 86_400_000;
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-3.7';
+export const MODEL_VERSION = 'radar-3.8';
 
 /** A traded peer's market cap must clear this to price the fit: below it a cap is dust, not a price. */
 export const PRICED_PEER_MIN_MCAP_USD = 1_000_000;
@@ -1321,6 +1321,17 @@ export function buildBoard(snapshot: Snapshot, calibration: Calibration): BoardR
 }
 
 /** A step as one string: its action, then its cost and time, within the gate's 20..600 characters. */
+/** Money in farm-plan prose: whole dollars plain ($14, $5), cents with two decimals ($1.50, $0.25) — radar-3.8: "$1.5" read as a typo by both 3.7 panels. */
+function fmtMoney(n: number): string {
+  const r = Math.round(n * 100) / 100;
+  return Number.isInteger(r) ? String(r) : r.toFixed(2);
+}
+
+/** Net per hour, signed like the dashboard's fmtPerHour: -$16.41/h, never $-16.41. */
+function fmtPerHour(n: number): string {
+  return (n < 0 ? '-' : '') + '$' + Math.abs(n).toFixed(2) + '/h';
+}
+
 export function stepText(step: FarmStep): string {
   let s = `${step.text} Cost: ${step.cost}. Time: ${step.time}.`;
   if (s.length > 600) s = `${s.slice(0, 596)}...`;
@@ -1507,7 +1518,7 @@ function crossChain(p: SnapshotProtocol, main: string, gasUsd: number, weeks: nu
 function multiChainStep(p: SnapshotProtocol, main: string, gasUsd: number, weeks: number): string | null {
   const cross = crossChain(p, main, gasUsd, weeks);
   if (cross === null) return null;
-  return `Repeat one qualifying action on ${cross.chain}, where ${p.name} also runs, so the wallet is active on two of its ${p.chains.length} chains (about $${cross.gas_usd} of gas there).`;
+  return `Repeat one qualifying action on ${cross.chain}, where ${p.name} also runs, so the wallet is active on two of its ${p.chains.length} chains (about $${fmtMoney(cross.gas_usd)} of gas there).`;
 }
 
 /** A plan's arithmetic: its true cost (gas; the capital comes back), its hours, its verdict. */
@@ -1596,31 +1607,31 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, v: FarmVerdic
   const steps: FarmStep[] = [
     {
       text: `Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.`,
-      cost: `under $${gas.usd} of gas for the first transaction on ${chain}`,
+      cost: `under $${fmtMoney(gas.usd)} of gas for the first transaction on ${chain}`,
       time: '5 minutes',
     },
     {
       text: actionFor(p, capital, chain),
-      cost: `$${firstDeposit} of capital and about $${gas.usd} of gas on ${chain}`,
+      cost: `$${firstDeposit} of capital and about $${fmtMoney(gas.usd)} of gas on ${chain}`,
       time: '15 minutes to set up',
     },
     {
       text: secondActionFor(p, capital, chain),
       cost:
         kind === 'cur'
-          ? `$${half} of capital and about $${gas.usd} of gas on ${chain}`
-          : `about $${gas.usd} of gas on ${chain}`,
+          ? `$${half} of capital and about $${fmtMoney(gas.usd)} of gas on ${chain}`
+          : `about $${fmtMoney(gas.usd)} of gas on ${chain}`,
       time: '10 minutes',
     },
   ];
   const multi = multiChainStep(p, chain, gas.usd, v.weeks);
   if (multi !== null) {
-    steps.push({ text: multi, cost: `about $${v.cross_gas_usd} of gas`, time: '10 minutes' });
+    steps.push({ text: multi, cost: `about $${fmtMoney(v.cross_gas_usd)} of gas`, time: '10 minutes' });
   }
   steps.push(
     {
       text: `Make one qualifying action each week on ${chain}, in the same kind as the plan's main move.`,
-      cost: `about $${gas.usd} of gas a week on ${chain}`,
+      cost: `about $${fmtMoney(gas.usd)} of gas a week on ${chain}`,
       time: '10 minutes a week',
     },
     {
@@ -1635,14 +1646,12 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, v: FarmVerdic
     },
     {
       text:
-        `Verdict ${v.verdict}: the plan costs about $${v.cost_usd} of gas over ${v.weeks} weeks` +
+        `Verdict ${v.verdict}: $${fmtMoney(v.cost_usd)} gas over ${v.weeks} weeks` +
         (v.cross_chain === null
           ? ''
-          : ` ($${Math.round(gas.usd * (3 + v.weeks) * 100) / 100} on ${chain} + $${v.cross_gas_usd} on ${v.cross_chain})`) +
-        ` and ${v.hours} hours of work; ` +
-        `under the printed scenario (1% of the implied value — the value if launched, weighted by the 2-year forward launch odds — to ${v.farmers.toLocaleString('en-US')} farmers) one wallet's share is about $${v.ev_per_wallet_usd}, ` +
-        `which is $${v.net_per_hour} an hour after gas. Log the wallet, dates and every transaction either way.`,
-      cost: `$${v.cost_usd} of gas in total`,
+          : ` ($${fmtMoney(Math.round(gas.usd * (3 + v.weeks) * 100) / 100)} on ${chain} + $${fmtMoney(v.cross_gas_usd)} on ${v.cross_chain})`) +
+        ` and ${v.hours} hours; across ${v.farmers.toLocaleString('en-US')} farmers, one wallet's share is ~$${fmtMoney(v.ev_per_wallet_usd)} (${fmtPerHour(v.net_per_hour)} after gas).`,
+      cost: `$${fmtMoney(v.cost_usd)} of gas in total`,
       time: `${v.hours} hours in total`,
     },
   );
