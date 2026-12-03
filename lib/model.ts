@@ -416,7 +416,7 @@ export class SnapshotError extends Error {
 const DAY_MS = 86_400_000;
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-3.10';
+export const MODEL_VERSION = 'radar-3.11';
 
 /** A traded peer's market cap must clear this to price the fit: below it a cap is dust, not a price. */
 export const PRICED_PEER_MIN_MCAP_USD = 1_000_000;
