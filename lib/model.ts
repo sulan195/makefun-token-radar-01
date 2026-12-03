@@ -388,6 +388,8 @@ export interface RadarData {
   model_version: string;
   watchlist_size: number;
   board_size: number;
+  /** Ranked rows only: board_size minus the audit rows (native_dex). */
+  ranked_size: number;
   early_size: number;
   live_size: number;
   set_aside_size: number;
@@ -416,7 +418,7 @@ export class SnapshotError extends Error {
 const DAY_MS = 86_400_000;
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-3.11';
+export const MODEL_VERSION = 'radar-3.12';
 
 /** A traded peer's market cap must clear this to price the fit: below it a cap is dust, not a price. */
 export const PRICED_PEER_MIN_MCAP_USD = 1_000_000;
@@ -1518,7 +1520,7 @@ function crossChain(p: SnapshotProtocol, main: string, gasUsd: number, weeks: nu
 function multiChainStep(p: SnapshotProtocol, main: string, gasUsd: number, weeks: number): string | null {
   const cross = crossChain(p, main, gasUsd, weeks);
   if (cross === null) return null;
-  return `Repeat one qualifying action on ${cross.chain}, where ${p.name} also runs, so the wallet is active on two of its ${p.chains.length} chains (about $${fmtMoney(cross.gas_usd)} of gas there).`;
+  return `Repeat one qualifying action on ${cross.chain}, where ${p.name} also runs, to be active on two of its ${p.chains.length} chains (about $${fmtMoney(cross.gas_usd)} gas there).`;
 }
 
 /** A plan's arithmetic: its true cost (gas; the capital comes back), its hours, its verdict. */
@@ -1606,7 +1608,7 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, v: FarmVerdic
   const firstDeposit = kind === 'cur' ? half : capital;
   const steps: FarmStep[] = [
     {
-      text: `Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.`,
+      text: `Use a fresh wallet holding only your farming funds, and keep its seed phrase offline.`,
       cost: `under $${fmtMoney(gas.usd)} of gas for the first transaction on ${chain}`,
       time: '5 minutes',
     },
@@ -1630,17 +1632,17 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, v: FarmVerdic
   }
   steps.push(
     {
-      text: `Make one qualifying action each week on ${chain}, in the same kind as the plan's main move.`,
+      text: `Repeat one qualifying action weekly on ${chain}, in the same kind as the main move.`,
       cost: `about $${fmtMoney(gas.usd)} of gas a week on ${chain}`,
       time: '10 minutes a week',
     },
     {
-      text: `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot.`,
+      text: `Hold the position for at least ${hold} days, spanning more than one snapshot.`,
       cost: `the $${capital} stays in the position`,
       time: `${hold} days`,
     },
     {
-      text: `Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes.`,
+      text: `Before withdrawing, claim only from the link the protocol itself publishes.`,
       cost: 'no fee to check, and never pay to claim',
       time: '10 minutes',
     },
@@ -1800,6 +1802,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     model_version: MODEL_VERSION,
     watchlist_size: snapshot.watchlist.length,
     board_size: board.length,
+    ranked_size: board.filter((r) => !r.native_dex).length,
     early_size: early,
     live_size: live.length,
     set_aside_size: setAside.length,
